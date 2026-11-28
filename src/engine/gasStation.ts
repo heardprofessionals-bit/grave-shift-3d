@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { fitModelToBox, loadFbx, placeGltfProp } from './assetLoader.js';
 import type { CustomerRig } from './customerRig.js';
 import type { FpsController, ObstacleBox } from './fpsController.js';
 import {
@@ -166,6 +167,8 @@ function createModernCar(
   targetDoorAngle: number;
 } {
   const group = new THREE.Group();
+  const fallbackBodyGroup = new THREE.Group();
+  group.add(fallbackBodyGroup);
   const bodyMat = new THREE.MeshStandardMaterial({
     color: paintColor,
     roughness: 0.22,
@@ -509,6 +512,69 @@ function createModernCar(
   headlight.target.position.set(bodyLen * 0.5 + 10, 0.35, 0);
   group.add(headlight, headlight.target);
 
+  // Move procedural body meshes (keeping headlight, driverFig, doorPivot) into fallbackBodyGroup
+  for (let ci = group.children.length - 1; ci >= 0; ci--) {
+    const child = group.children[ci]!;
+    if (
+      child !== fallbackBodyGroup &&
+      child !== headlight &&
+      child !== headlight.target &&
+      child !== driverFig &&
+      child !== doorPivot
+    ) {
+      fallbackBodyGroup.add(child);
+    }
+  }
+
+  // Async Quaternius FBX car model swap (~4.35m length, +X forward, tinted body)
+  const carModelUrl =
+    variant === 'suv'
+      ? '/models/cars/SUV.fbx'
+      : variant === 'ev'
+        ? '/models/cars/SportsCar.fbx'
+        : variant === 'pickup'
+          ? '/models/cars/NormalCar2.fbx'
+          : '/models/cars/NormalCar1.fbx';
+  loadFbx(carModelUrl)
+    .then((fbx) => {
+      const tint = new THREE.Color(paintColor);
+      fbx.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.castShadow = true;
+          obj.receiveShadow = true;
+          const srcMats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          const clonedMats = srcMats.map((m) => {
+            if (!m) return m;
+            const c = m.clone();
+            const n = (c.name || '').toLowerCase();
+            if (
+              c instanceof THREE.MeshStandardMaterial &&
+              !n.includes('glass') &&
+              !n.includes('window') &&
+              !n.includes('tire') &&
+              !n.includes('wheel') &&
+              !n.includes('black') &&
+              !n.includes('light') &&
+              !n.includes('chrome') &&
+              (n.includes('main') || n.includes('body') || n.includes('paint') || n.includes('car'))
+            ) {
+              c.color.copy(tint);
+              c.roughness = 0.25;
+              c.metalness = 0.55;
+            }
+            return c;
+          });
+          obj.material = Array.isArray(obj.material) ? clonedMats : clonedMats[0]!;
+        }
+      });
+      const fitted = fitModelToBox(fbx, { targetLength: 4.35, alignLongAxisToX: true });
+      group.add(fitted);
+      fallbackBodyGroup.visible = false;
+    })
+    .catch(() => {
+      // Keep fallback procedural body visible
+    });
+
   return {
     group,
     headlight,
@@ -766,7 +832,7 @@ export function buildGasStationScene(
   const doorPivot = makeStoreDoorLeaf(1);
   const doorPivotRight = makeStoreDoorLeaf(-1);
 
-  // Door Frames + Swinging Bathroom Door + Ajar Storage Utility Door
+  // Door Frames + Swinging Bathroom & Storage Doors (Quaternius /models/city/*.gltf with instant fallback)
   const jambMat = new THREE.MeshStandardMaterial({ color: '#383d46', roughness: 0.6 });
   for (const [dx1, dx2] of [[2.8, 4.2], [5.4, 6.8]] as const) {
     const jL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 2.48, 0.26), jambMat);
@@ -777,6 +843,14 @@ export function buildGasStationScene(
     jTop.position.set((dx1 + dx2) * 0.5, 2.48, 6.5);
     scene.add(jL, jR, jTop);
   }
+  placeGltfProp('/models/city/DoorFrame_Wooden.gltf', scene, {
+    position: [3.5, 0, 6.52],
+    targetHeight: 2.52,
+  });
+  placeGltfProp('/models/city/DoorFrame_Metal_Single.gltf', scene, {
+    position: [6.1, 0, 6.52],
+    targetHeight: 2.52,
+  });
 
   const bathDoorPivot = new THREE.Group();
   bathDoorPivot.position.set(2.83, 0, 6.52);
@@ -797,6 +871,15 @@ export function buildGasStationScene(
   bathSign.rotation.y = Math.PI;
   bathDoorPivot.add(bathDoor, bathKick, bathHandle, bathSign);
   scene.add(bathDoorPivot);
+  placeGltfProp('/models/city/Door_1.gltf', bathDoorPivot, {
+    position: [0.66, 0, 0],
+    targetHeight: 2.38,
+    onLoaded: () => {
+      bathDoor.visible = false;
+      bathKick.visible = false;
+      bathHandle.visible = false;
+    },
+  });
 
   const storageDoorPivot = new THREE.Group();
   storageDoorPivot.position.set(5.43, 0, 6.52);
@@ -814,6 +897,13 @@ export function buildGasStationScene(
   storageSign.rotation.y = Math.PI;
   storageDoorPivot.add(storageDoor, storageSign);
   scene.add(storageDoorPivot);
+  placeGltfProp('/models/city/Door_2.gltf', storageDoorPivot, {
+    position: [0.66, 0, 0],
+    targetHeight: 2.38,
+    onLoaded: () => {
+      storageDoor.visible = false;
+    },
+  });
 
   const mullionMat = new THREE.MeshStandardMaterial({ color: '#b4bcc8', metalness: 0.65, roughness: 0.3 });
   for (const mx of [-7.9, -4.3, -0.85, 0.85, 4.3, 7.9]) {
@@ -1315,15 +1405,47 @@ export function buildGasStationScene(
       scene.add(post);
     }
   }
-  const treeMat = new THREE.MeshStandardMaterial({ color: '#0c1612', roughness: 0.95 });
-  for (let tx = -36; tx <= 36; tx += 3.8) {
-    const h = 4.8 + ((Math.abs(tx * 17) % 7) * 0.65);
-    const treeLow = new THREE.Mesh(new THREE.ConeGeometry(2.0, h * 0.65, 7), treeMat);
-    treeLow.position.set(tx, h * 0.32, -30.5 - (Math.abs(tx) % 3));
-    const treeTop = new THREE.Mesh(new THREE.ConeGeometry(1.4, h * 0.55, 7), treeMat);
-    treeTop.position.set(tx, h * 0.7, treeLow.position.z);
-    scene.add(treeLow, treeTop);
+  // Quaternius Nature Treeline, Bushes, Grass & Pebbles (/models/nature/*.gltf)
+  const treeUrls = [
+    '/models/nature/CommonTree_1.gltf',
+    '/models/nature/CommonTree_2.gltf',
+    '/models/nature/CommonTree_3.gltf',
+  ];
+  for (let ti = 0, tx = -34; tx <= 34; tx += 4.8, ti++) {
+    const tz = -30.5 - (Math.abs(tx) % 3);
+    const th = 6.2 + ((Math.abs(tx * 17) % 5) * 0.7);
+    placeGltfProp(treeUrls[ti % treeUrls.length]!, scene, {
+      position: [tx, 0, tz],
+      rotationY: (ti * 1.1) % (Math.PI * 2),
+      targetHeight: th,
+    });
+    if (ti % 2 === 0) {
+      placeGltfProp('/models/nature/Bush_Common.gltf', scene, {
+        position: [tx + 1.6, 0, -27.4 - (ti % 2)],
+        rotationY: ti * 0.8,
+        targetHeight: 1.35,
+      });
+    }
+    placeGltfProp('/models/nature/Grass_Common_Short.gltf', scene, {
+      position: [tx - 1.2, 0, -27.0],
+      targetHeight: 0.45,
+    });
   }
+  for (const [rx, rz] of [[-14.8, -26.8], [-6.5, -27.3], [7.2, -26.9], [14.2, -27.2]] as const) {
+    placeGltfProp('/models/nature/Pebble_Round_1.gltf', scene, {
+      position: [rx, 0, rz],
+      targetHeight: 0.42,
+    });
+  }
+
+  // Quaternius City Props: Rooftop AC Units, Lot Drains, Manhole & Storefront Planters (/models/city/*.gltf)
+  placeGltfProp('/models/city/Prop_ACUnit.gltf', scene, { position: [-4.5, 3.62, 1.5], targetHeight: 0.85 });
+  placeGltfProp('/models/city/Prop_ACUnit.gltf', scene, { position: [4.5, 3.62, 1.5], targetHeight: 0.85 });
+  placeGltfProp('/models/city/Prop_Drain.gltf', scene, { position: [-6.0, 0.015, -10.8], targetHeight: 0.04 });
+  placeGltfProp('/models/city/Prop_Drain.gltf', scene, { position: [6.0, 0.015, -14.8], targetHeight: 0.04 });
+  placeGltfProp('/models/city/Prop_ManholeCover.gltf', scene, { position: [8.8, 0.015, -11.2], targetHeight: 0.04 });
+  placeGltfProp('/models/city/Prop_Planter_Single.gltf', scene, { position: [-1.15, 0.08, -6.55], targetHeight: 0.72 });
+  placeGltfProp('/models/city/Prop_Planter_Single.gltf', scene, { position: [1.15, 0.08, -6.55], targetHeight: 0.72 });
 
   // Exterior Lot Light Poles with Concrete Plinths
   const poleMat = new THREE.MeshStandardMaterial({ color: '#3a414e', metalness: 0.7, roughness: 0.3 });
@@ -1366,6 +1488,13 @@ export function buildGasStationScene(
         const bol = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.92, 10), yellowCurbMat);
         bol.position.set(bx, 0.46, iz + bzOff);
         scene.add(bol);
+        placeGltfProp('/models/city/Prop_Bollard.gltf', scene, {
+          position: [bx, 0.16, iz + bzOff],
+          targetHeight: 0.9,
+          onLoaded: () => {
+            bol.visible = false;
+          },
+        });
       }
     }
 

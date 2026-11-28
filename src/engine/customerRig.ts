@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { CustomerProfile } from '../game/types.js';
 import type { FpsController } from './fpsController.js';
 import { createFabricMicroBump } from './proceduralMaterials.js';
@@ -19,6 +21,64 @@ function getSharedFabricBump(): THREE.CanvasTexture {
     sharedFabricBump = createFabricMicroBump();
   }
   return sharedFabricBump;
+}
+
+interface QuaterniusAssets {
+  maleScene: THREE.Group;
+  femaleScene: THREE.Group;
+  hairs: THREE.Group[];
+  beard: THREE.Group;
+  idleClip: THREE.AnimationClip | null;
+  walkClip: THREE.AnimationClip | null;
+  interactClip: THREE.AnimationClip | null;
+}
+
+let quaterniusAssets: QuaterniusAssets | null = null;
+let quaterniusPromise: Promise<QuaterniusAssets | null> | null = null;
+
+function pickClip(clips: THREE.AnimationClip[], pattern: RegExp, fallbackIdx: number): THREE.AnimationClip | null {
+  if (clips.length === 0) return null;
+  const match = clips.find((c) => pattern.test(c.name));
+  return match ?? clips[Math.min(fallbackIdx, clips.length - 1)] ?? clips[0] ?? null;
+}
+
+function loadQuaterniusAssets(): Promise<QuaterniusAssets | null> {
+  if (quaterniusAssets) return Promise.resolve(quaterniusAssets);
+  if (quaterniusPromise) return quaterniusPromise;
+
+  const loader = new GLTFLoader();
+  const base = '/models/characters/';
+  quaterniusPromise = Promise.all([
+    loader.loadAsync(`${base}Superhero_Male_FullBody.gltf`),
+    loader.loadAsync(`${base}Superhero_Female_FullBody.gltf`),
+    loader.loadAsync(`${base}Hair_Buzzed.gltf`),
+    loader.loadAsync(`${base}Hair_Long.gltf`),
+    loader.loadAsync(`${base}Hair_SimpleParted.gltf`),
+    loader.loadAsync(`${base}Hair_Beard.gltf`),
+    loader.loadAsync(`${base}UAL1_Standard.glb`),
+  ])
+    .then(([maleGltf, femaleGltf, hBuzzed, hLong, hParted, hBeard, animGltf]) => {
+      const clips = animGltf.animations ?? [];
+      const idleClip = pickClip(clips, /idle/i, 0);
+      const walkClip = pickClip(clips, /walk|jog|run/i, 1);
+      const interactClip = pickClip(clips, /interact|pick|grab|reach|wave/i, 0) ?? idleClip;
+      quaterniusAssets = {
+        maleScene: maleGltf.scene,
+        femaleScene: femaleGltf.scene,
+        hairs: [hBuzzed.scene, hLong.scene, hParted.scene],
+        beard: hBeard.scene,
+        idleClip,
+        walkClip,
+        interactClip,
+      };
+      return quaterniusAssets;
+    })
+    .catch((err) => {
+      console.warn('[CustomerRig] Quaternius GLTF load failed, keeping procedural fallback:', err);
+      return null;
+    });
+
+  return quaterniusPromise;
 }
 
 interface WaypointGoal {
@@ -288,6 +348,16 @@ export class CustomerRig {
   private readonly elbowR = new THREE.Group();
   private readonly lapelGroup = new THREE.Group();
   private readonly camShadowFigure: THREE.Group;
+
+  private gltfRoot: THREE.Group | null = null;
+  private gltfMixer: THREE.AnimationMixer | null = null;
+  private gltfHeadBone: THREE.Object3D | null = null;
+  private gltfActions: {
+    idle: THREE.AnimationAction | null;
+    walk: THREE.AnimationAction | null;
+    interact: THREE.AnimationAction | null;
+  } = { idle: null, walk: null, interact: null };
+  private activeGltfAction: THREE.AnimationAction | null = null;
 
   activeProfile: CustomerProfile | null = null;
   phase: CustomerPhase = 'idle_none';
@@ -678,6 +748,143 @@ export class CustomerRig {
 
     scene.add(this.group);
     this.setCustomer(null);
+
+    void loadQuaterniusAssets().then((assets) => {
+      if (assets && this.activeProfile && !this.gltfRoot) {
+        this.applyQuaterniusMesh(assets, this.activeProfile);
+      }
+    });
+  }
+
+  private clearQuaterniusMesh(): void {
+    if (this.gltfMixer) {
+      this.gltfMixer.stopAllAction();
+      this.gltfMixer = null;
+    }
+    if (this.gltfRoot) {
+      this.group.remove(this.gltfRoot);
+      this.gltfRoot = null;
+    }
+    this.gltfHeadBone = null;
+    this.gltfActions = { idle: null, walk: null, interact: null };
+    this.activeGltfAction = null;
+    this.pelvisGroup.visible = true;
+  }
+
+  private applyQuaterniusMesh(assets: QuaterniusAssets, profile: CustomerProfile): void {
+    this.clearQuaterniusMesh();
+
+    let hash = 0;
+    const key = `${profile.id}:${profile.name}`;
+    for (let i = 0; i < key.length; i++) {
+      hash = (hash * 31 + key.charCodeAt(i)) | 0;
+    }
+    hash = Math.abs(hash);
+
+    const isFemale = hash % 2 === 1;
+    const baseScene = isFemale ? assets.femaleScene : assets.maleScene;
+    const cloned = SkeletonUtils.clone(baseScene) as THREE.Group;
+
+    // Normalize height to ~1.76m and ground at y = 0
+    const box = new THREE.Box3().setFromObject(cloned);
+    const size = new THREE.Vector3();
+    box.getSize(size);
+    const normScale = size.y > 0.2 ? 1.76 / size.y : 1;
+    cloned.scale.setScalar(normScale);
+    cloned.position.y = -box.min.y * normScale;
+
+    const coatColor = new THREE.Color(profile.coatColor);
+    const skinColor = new THREE.Color(profile.skinColor);
+    const hasNoBlink = profile.tells.some((t) => t.id === 'no_blink');
+
+    let headBone: THREE.Object3D | null = null;
+    cloned.traverse((obj) => {
+      if ((obj as THREE.Bone).isBone && /head/i.test(obj.name) && !headBone) {
+        headBone = obj;
+      }
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+
+      const cloneMat = (m: THREE.Material): THREE.Material => {
+        const cm = m.clone();
+        const std = cm as THREE.MeshStandardMaterial;
+        if (std.color) {
+          const matName = `${mesh.name} ${std.name}`.toLowerCase();
+          if (/eye/.test(matName)) {
+            if (hasNoBlink || profile.isMonster) {
+              std.color.set(hasNoBlink ? '#f5f7fa' : '#ffcf9c');
+            }
+          } else if (/skin|head|face|hand|neck/.test(matName)) {
+            std.color.lerp(skinColor, 0.72);
+          } else {
+            std.color.lerp(coatColor, 0.72);
+          }
+        }
+        return cm;
+      };
+
+      if (Array.isArray(mesh.material)) {
+        mesh.material = mesh.material.map(cloneMat);
+      } else if (mesh.material) {
+        mesh.material = cloneMat(mesh.material);
+      }
+    });
+
+    // Attach hair variant (+ optional beard for male characters)
+    const hairIdx = profile.hat !== 'none' ? 0 : hash % assets.hairs.length;
+    const hairTemplate = assets.hairs[hairIdx];
+    if (hairTemplate) {
+      const hairClone = hairTemplate.clone(true);
+      const hairColors = ['#231a14', '#3b2b20', '#5a4230', '#18181b', '#6d6965'];
+      const hairTint = new THREE.Color(hairColors[hash % hairColors.length]!);
+      hairClone.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.isMesh) {
+          m.castShadow = true;
+          if (m.material && !Array.isArray(m.material)) {
+            const hm = m.material.clone() as THREE.MeshStandardMaterial;
+            if (hm.color) hm.color.lerp(hairTint, 0.75);
+            m.material = hm;
+          }
+        }
+      });
+      if (headBone) {
+        (headBone as THREE.Object3D).add(hairClone);
+      } else {
+        hairClone.position.set(0, 1.54 / normScale, 0);
+        cloned.add(hairClone);
+      }
+    }
+
+    if (!isFemale && hash % 3 === 0) {
+      const beardClone = assets.beard.clone(true);
+      if (headBone) {
+        (headBone as THREE.Object3D).add(beardClone);
+      } else {
+        beardClone.position.set(0, 1.48 / normScale, 0);
+        cloned.add(beardClone);
+      }
+    }
+
+    this.gltfHeadBone = headBone;
+    this.gltfRoot = cloned;
+    this.group.add(cloned);
+    this.pelvisGroup.visible = false;
+
+    const mixer = new THREE.AnimationMixer(cloned);
+    this.gltfMixer = mixer;
+    this.gltfActions = {
+      idle: assets.idleClip ? mixer.clipAction(assets.idleClip) : null,
+      walk: assets.walkClip ? mixer.clipAction(assets.walkClip) : null,
+      interact: assets.interactClip ? mixer.clipAction(assets.interactClip) : null,
+    };
+
+    if (this.gltfActions.idle) {
+      this.gltfActions.idle.play();
+      this.activeGltfAction = this.gltfActions.idle;
+    }
   }
 
   hasMirrorAnomaly(): boolean {
@@ -711,9 +918,16 @@ export class CustomerRig {
     this.walkSpeed = 1.95 + Math.random() * 0.55;
 
     if (!profile) {
+      this.clearQuaterniusMesh();
       this.phase = 'idle_none';
       this.group.visible = false;
       return;
+    }
+
+    if (quaterniusAssets) {
+      this.applyQuaterniusMesh(quaterniusAssets, profile);
+    } else {
+      this.clearQuaterniusMesh();
     }
 
     this.phase = 'driving_in';
@@ -1314,6 +1528,30 @@ export class CustomerRig {
     this.headPitch += (targetPitch - this.headPitch) * Math.min(1, dt * 6);
     this.headGroup.rotation.y = this.headYaw;
     this.headGroup.rotation.x = this.headPitch;
+
+    if (this.gltfMixer) {
+      const desiredAction = moving
+        ? this.gltfActions.walk ?? this.gltfActions.idle
+        : this.phase === 'grabbing_item'
+          ? this.gltfActions.interact ?? this.gltfActions.idle
+          : this.gltfActions.idle;
+
+      if (desiredAction && desiredAction !== this.activeGltfAction) {
+        desiredAction.reset().play();
+        if (this.activeGltfAction) {
+          this.activeGltfAction.crossFadeTo(desiredAction, 0.2, true);
+        }
+        this.activeGltfAction = desiredAction;
+      }
+      if (this.gltfActions.walk && desiredAction === this.gltfActions.walk) {
+        this.gltfActions.walk.timeScale = this.walkSpeed / 2.0;
+      }
+      this.gltfMixer.update(dt);
+      if (this.gltfHeadBone) {
+        this.gltfHeadBone.rotation.y = this.headYaw * 0.65;
+        this.gltfHeadBone.rotation.x = this.headPitch * 0.65;
+      }
+    }
 
     if (this.breathGroup.visible) {
       for (let i = 0; i < this.breathParticles.length; i++) {
