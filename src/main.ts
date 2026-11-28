@@ -1,4 +1,3 @@
-import * as THREE from 'three';
 import { Soundscape } from './engine/audio.js';
 import { CustomerRig } from './engine/customerRig.js';
 import { FpsController } from './engine/fpsController.js';
@@ -10,6 +9,7 @@ import {
   loadSave,
   writeSave,
 } from './game/simulation.js';
+import { TrafficManager } from './game/traffic.js';
 import type { NightNumber } from './game/types.js';
 
 type AppScreen = 'loading' | 'title' | 'howto' | 'settings' | 'playing' | 'result';
@@ -27,6 +27,7 @@ function bootstrap(): void {
   );
   const gasStation = buildGasStationScene(scene, fps);
   const soundscape = new Soundscape();
+  const traffic = new TrafficManager(gasStation);
 
   // 3 Concurrent Shopper Rigs
   const rigs: CustomerRig[] = [
@@ -34,6 +35,7 @@ function bootstrap(): void {
     new CustomerRig(scene),
     new CustomerRig(scene),
   ];
+  const rigPositions = rigs.map((r) => r.group.position);
   for (const r of rigs) gasStation.interactables.push(r.group);
 
   // UI elements
@@ -139,6 +141,7 @@ function bootstrap(): void {
   let cctvModalThrottle = 0;
   let nextSpawnCursor = 0;
   let staticSpikeCooldown = 0;
+  let stareTimer = 0;
 
   const carVariants: CarVariant[] = ['sedan', 'suv', 'pickup', 'ev'];
   const carColors = ['#3b495e', '#61342c', '#2d4739', '#4c4f57', '#6b5b3e'];
@@ -155,32 +158,30 @@ function bootstrap(): void {
 
   const fillShopperSlots = (): void => {
     if (!session) return;
-    for (let slot = 0; slot < rigs.length; slot++) {
+    while (nextSpawnCursor < session.customers.length) {
+      const slot = traffic.acquireNextEntrySlot();
+      if (slot === null) break;
+
       const rig = rigs[slot]!;
-      if (rig.phase !== 'idle_none') continue;
-      if (nextSpawnCursor >= session.customers.length) break;
+      if (rig.phase !== 'idle_none') break;
 
       const custIdx = nextSpawnCursor++;
       const profile = session.customers[custIdx]!;
       const spot = gasStation.carSpots[slot]!;
       const queuePosition = Math.max(0, custIdx - session.customerIndex);
-      const takesGas = custIdx % 2 === 0; // Alternate pulling up to pump to get gas
+      const preferGas = custIdx % 2 === 0;
 
       rig.setCustomer(profile, spot);
-      gasStation.setCarDriverVisible(slot, true);
-      gasStation.startCarDriveIn(
+      traffic.startEntry(
         slot,
         carVariants[custIdx % carVariants.length]!,
         carColors[custIdx % carColors.length]!,
-        takesGas,
+        preferGas,
         () => {
-          // Driver exits vehicle: hide seated driver in car, open door, begin store walk
-          gasStation.setCarDriverVisible(slot, false);
-          rig.beginStoreEntry(slot, queuePosition);
-          // Close car door smoothly after customer departs
-          setTimeout(() => {
-            gasStation.setCarDoorOpen(slot, false);
-          }, 1800);
+          const activeQ = session
+            ? Math.max(0, session.customers.indexOf(profile) - session.customerIndex)
+            : queuePosition;
+          rig.beginStoreEntry(slot, activeQ);
         },
       );
     }
@@ -198,15 +199,8 @@ function bootstrap(): void {
       syncHud();
     };
     rig.onEnteredCarToLeave = () => {
-      // Re-entering vehicle: open door, seat driver, close door, drive off
-      gasStation.setCarDoorOpen(slot, true);
-      setTimeout(() => {
-        gasStation.setCarDriverVisible(slot, true);
-        gasStation.startCarDriveOut(slot, () => {
-          rig.setCustomer(null);
-          fillShopperSlots();
-        });
-      }, 900);
+      rig.setCustomer(null);
+      traffic.requestExit(slot);
     };
   });
 
@@ -271,7 +265,9 @@ function bootstrap(): void {
   const startNight = (night: NightNumber): void => {
     soundscape.unlock();
     session = new GraveShiftSession(night);
+    traffic.reset();
     nextSpawnCursor = 0;
+    stareTimer = 0;
     for (const r of rigs) r.setCustomer(null);
     fps.resetPosition();
     fillShopperSlots();
@@ -348,6 +344,16 @@ function bootstrap(): void {
     openModal('dialogue');
   };
 
+  const applyAdaptiveScrutiny = (source: 'cctv' | 'mirror' | 'register' | 'dialogue'): void => {
+    if (!session) return;
+    const escalated = session.recordObservation(source);
+    const activeRig = getCounterRig();
+    if (activeRig) {
+      activeRig.triggerObservationReaction(source);
+      if (escalated) activeRig.escalateTell(escalated);
+    }
+  };
+
   const inspectObject = (id: string): void => {
     if (!session) return;
     const c = session.currentCustomer;
@@ -355,6 +361,7 @@ function bootstrap(): void {
       if (!isCounterRigReady()) {
         showRadioBanner('Wait for the visitor to bring their items to the counter.', 3);
       } else {
+        applyAdaptiveScrutiny('dialogue');
         openCustomerDialogue();
       }
       return;
@@ -375,6 +382,7 @@ function bootstrap(): void {
         showRadioBanner('Register drawer is closed. Waiting for visitor at counter.', 3);
       } else {
         session.applyActionCost();
+        applyAdaptiveScrutiny('register');
         const note = `Register check — ${c.itemName} ($${c.itemPrice.toFixed(2)}). ${c.cashNote}`;
         session.addLog(note);
         showRadioBanner(note, 5.5);
@@ -385,12 +393,14 @@ function bootstrap(): void {
     if (id === 'monitors') {
       soundscape.playClickCue();
       session.applyActionCost();
+      applyAdaptiveScrutiny('cctv');
       session.addLog('Checked live CCTV feeds.');
       syncHud();
       openModal('cctv');
       return;
     }
     if (id === 'mirror') {
+      applyAdaptiveScrutiny('mirror');
       const mTell = c?.tells.find((t) => t.id === 'mirror_anomaly');
       const msg = mTell
         ? 'SHOPLIFT MIRROR: A visitor is missing from the reflection!'
@@ -401,8 +411,11 @@ function bootstrap(): void {
     }
     if (id === 'radio') {
       showRadioBanner(session.config.radioBroadcast, 7.5);
-      // Trigger adaptive customer reactions to the broadcast
-      for (const r of rigs) r.triggerRadioReaction();
+      const escalated = session.recordRadioPlay();
+      for (const r of rigs) {
+        r.triggerRadioReaction();
+        if (escalated && r === getCounterRig()) r.escalateTell(escalated);
+      }
       return;
     }
     if (id === 'phone') {
@@ -450,11 +463,16 @@ function bootstrap(): void {
       return;
     }
 
-    // Promote next waiting shoppers forward in queue line
+    // Promote all active non-leaving shoppers forward in the queue line
     const activeSession = session;
     if (activeSession) {
       rigs.forEach((r) => {
-        if (r.activeProfile && r.phase === 'at_counter') {
+        if (
+          r.activeProfile &&
+          r.phase !== 'idle_none' &&
+          r.phase !== 'leaving_to_car' &&
+          r.phase !== 'driving_out'
+        ) {
           const qPos = Math.max(
             0,
             activeSession.customers.indexOf(r.activeProfile) - activeSession.customerIndex,
@@ -743,6 +761,19 @@ function bootstrap(): void {
         btnMobileUse.classList.add('hidden');
       }
 
+      if (currentTargetId === 'customer' && isCounterRigReady()) {
+        stareTimer += dt;
+        if (stareTimer >= 2.5) {
+          stareTimer = 0;
+          getCounterRig()?.triggerObservationReaction('stare');
+        }
+      } else {
+        stareTimer = 0;
+      }
+
+      traffic.update(dt, () => fillShopperSlots());
+      fillShopperSlots();
+
       if (!modalOpen && isCounterRigReady()) {
         const holdRate = dt / 0.65;
         holdServe =
@@ -778,7 +809,7 @@ function bootstrap(): void {
       }
     }
 
-    for (const r of rigs) r.update(dt, elapsed, fps.position, fps);
+    for (const r of rigs) r.update(dt, elapsed, fps.position, fps, rigPositions);
 
     gasStation.update(
       dt,
@@ -788,13 +819,14 @@ function bootstrap(): void {
       monsterProximity,
       anyCamShift,
     );
-    gasStation.renderPhysicalMonitorsAndMirrors(renderer, rigs);
+    if (screen === 'playing') {
+      gasStation.renderPhysicalMonitorsAndMirrors(renderer, rigs);
+    }
 
     renderMain();
     updatePerf(dt, performance.now() - frameStart);
   };
 
-  void THREE;
   setScreen('loading');
   requestAnimationFrame(loop);
 }
