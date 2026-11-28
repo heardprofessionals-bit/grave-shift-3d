@@ -267,12 +267,6 @@ function createModernCar(
     targetDoorAngle: 0,
   };
 }
-  headlight.position.set(bodyLen * 0.5 + 0.1, 0.6, 0);
-  headlight.target.position.set(bodyLen * 0.5 + 10, 0.35, 0);
-  group.add(headlight, headlight.target);
-
-  return { group, headlight };
-}
 
 export function buildGasStationScene(
   scene: THREE.Scene,
@@ -817,14 +811,6 @@ export function buildGasStationScene(
     pump.position.set(px, 0.88, -13.5);
     const dial = new THREE.Mesh(
       new THREE.PlaneGeometry(0.46, 0.34),
-      new THREE.MeshBasicMaterial({ color: '#b8ffcf' }),
-    );
-    dial.position.set(px, 1.25, -13.21);
-    const hose = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.025, 6, 12, Math.PI), hoseMat);
-    hose.position.set(px + 0.36, 0.95, -13.5);
-    hose.rotation.z = -Math.PI / 2;
-    scene.add(pump, dial, hose);
-  }
       new THREE.MeshBasicMaterial({ color: '#b8ffcf' }),
     );
     dial.position.set(px, 1.25, -13.21);
