@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import type { CustomerProfile } from '../game/types.js';
 import type { CustomerRig } from './customerRig.js';
 import type { FpsController } from './fpsController.js';
 import {
