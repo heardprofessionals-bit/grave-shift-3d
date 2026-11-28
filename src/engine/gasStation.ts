@@ -144,40 +144,62 @@ function createModernCar(
   cabin.castShadow = true;
   group.add(cabin);
 
-  // Interior: Dashboard, Steering wheel, and Dual Front Seats
-  const dash = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.28, 1.4), interiorMat);
-  dash.position.set(cabin.position.x + cabinLen * 0.3, 0.94, 0);
-  const steeringCol = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.22, 8), trimMat);
-  steeringCol.rotation.z = -0.55;
-  steeringCol.position.set(cabin.position.x + cabinLen * 0.18, 0.98, 0.38);
-  const steeringWheel = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.02, 8, 16), trimMat);
+  // Interior: Dashboard, Steering wheel, and Dual Ergonomic Front Bucket Seats
+  const dash = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.32, 1.48), interiorMat);
+  dash.position.set(cabin.position.x + cabinLen * 0.28, 0.94, 0);
+  const steeringCol = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.26, 8), trimMat);
+  steeringCol.rotation.z = -0.58;
+  steeringCol.position.set(cabin.position.x + cabinLen * 0.16, 0.96, 0.38);
+  const steeringWheel = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.022, 8, 16), trimMat);
   steeringWheel.rotation.y = Math.PI / 2;
-  steeringWheel.rotation.x = 0.55;
+  steeringWheel.rotation.x = 0.58;
   steeringWheel.position.copy(steeringCol.position);
   group.add(dash, steeringCol, steeringWheel);
 
-  for (const sz of [-0.38, 0.38]) {
-    const seatBottom = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.16, 0.46), interiorMat);
-    seatBottom.position.set(cabin.position.x - cabinLen * 0.05, 0.66, sz);
-    const seatBack = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.54, 0.44), interiorMat);
-    seatBack.position.set(cabin.position.x - cabinLen * 0.22, 0.96, sz);
-    seatBack.rotation.z = -0.14;
-    group.add(seatBottom, seatBack);
+  for (const sz of [-0.4, 0.4]) {
+    const seatBottom = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.14, 0.48), interiorMat);
+    seatBottom.position.set(cabin.position.x - cabinLen * 0.08, 0.62, sz);
+    const seatBack = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.62, 0.46), interiorMat);
+    seatBack.position.set(cabin.position.x - cabinLen * 0.32, 0.96, sz);
+    seatBack.rotation.z = -0.16;
+    const headrest = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.18, 0.28), interiorMat);
+    headrest.position.set(cabin.position.x - cabinLen * 0.38, 1.32, sz);
+    group.add(seatBottom, seatBack, headrest);
   }
 
-  // Seated Driver Figure (visible through the clear glass)
+  // Seated Driver Figure (realistically proportioned inside the cabin: torso, arms gripping wheel, head)
   const driverFig = new THREE.Group();
   const driverMat = new THREE.MeshStandardMaterial({ color: '#384355', roughness: 0.8 });
   const driverHeadMat = new THREE.MeshStandardMaterial({ color: '#cf9e7e', roughness: 0.6 });
-  const dTorso = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.45, 0.36), driverMat);
-  dTorso.position.set(0, 0.95, 0);
-  const dHead = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 10), driverHeadMat);
-  dHead.position.set(0, 1.25, 0);
-  const dArmL = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.32, 6), driverMat);
-  dArmL.position.set(0.14, 1.0, 0.18);
-  dArmL.rotation.z = -Math.PI / 3;
-  driverFig.add(dTorso, dHead, dArmL);
-  driverFig.position.set(cabin.position.x - cabinLen * 0.05, 0, 0.38);
+  const driverHairMat = new THREE.MeshStandardMaterial({ color: '#241b14', roughness: 0.9 });
+  
+  // Torso seated back against the cushion
+  const dTorso = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.52, 0.38), driverMat);
+  dTorso.position.set(0, 0.96, 0);
+  dTorso.rotation.z = -0.16;
+  
+  // Neck and Head with hair
+  const dNeck = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.1, 8), driverHeadMat);
+  dNeck.position.set(-0.04, 1.25, 0);
+  const dHead = new THREE.Mesh(new THREE.SphereGeometry(0.125, 12, 10), driverHeadMat);
+  dHead.scale.set(0.92, 1.05, 0.95);
+  dHead.position.set(-0.04, 1.36, 0);
+  const dHair = new THREE.Mesh(
+    new THREE.SphereGeometry(0.13, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55),
+    driverHairMat,
+  );
+  dHair.position.set(-0.04, 1.38, -0.01);
+
+  // Both Arms gripping the steering wheel naturally
+  const dArmL = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.36, 8), driverMat);
+  dArmL.position.set(0.16, 1.04, 0.14);
+  dArmL.rotation.set(-0.25, 0, -Math.PI / 4);
+  const dArmR = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.36, 8), driverMat);
+  dArmR.position.set(0.16, 1.04, -0.14);
+  dArmR.rotation.set(0.25, 0, -Math.PI / 4);
+
+  driverFig.add(dTorso, dNeck, dHead, dHair, dArmL, dArmR);
+  driverFig.position.set(cabin.position.x - cabinLen * 0.08, 0, 0.4);
   group.add(driverFig);
 
   // Front Windshield & Rear Window
@@ -189,20 +211,20 @@ function createModernCar(
   rearGlass.rotation.z = -0.32;
   group.add(windshield, rearGlass);
 
-  // Passenger & Driver Side Glass
-  const sideGlassRight = new THREE.Mesh(new THREE.BoxGeometry(cabinLen * 0.72, cabinH * 0.68, 0.05), glassMat);
-  sideGlassRight.position.set(cabin.position.x, cabin.position.y + 0.04, -0.82);
+  // Both Side Windows (clearly transparent so you can see inside from either side)
+  const sideGlassRight = new THREE.Mesh(new THREE.BoxGeometry(cabinLen * 0.76, cabinH * 0.72, 0.04), glassMat);
+  sideGlassRight.position.set(cabin.position.x, cabin.position.y + 0.04, -0.83);
   group.add(sideGlassRight);
 
-  // Realistic Opening Driver Door Pivot (hinged at front of door)
+  // Realistic Opening Driver Door Pivot (hinged at front pillar)
   const doorPivot = new THREE.Group();
-  doorPivot.position.set(cabin.position.x + cabinLen * 0.22, 0.54, 0.84);
-  const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(cabinLen * 0.55, bodyH + cabinH * 0.75, 0.08), bodyMat);
-  doorPanel.position.set(-cabinLen * 0.275, (bodyH + cabinH * 0.75) * 0.35, 0);
-  const doorWindow = new THREE.Mesh(new THREE.BoxGeometry(cabinLen * 0.5, cabinH * 0.64, 0.04), glassMat);
-  doorWindow.position.set(-cabinLen * 0.275, cabinH * 0.7, 0);
-  const doorHandle = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 0.06), trimMat);
-  doorHandle.position.set(-cabinLen * 0.45, 0.36, 0.04);
+  doorPivot.position.set(cabin.position.x + cabinLen * 0.24, 0.54, 0.83);
+  const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(cabinLen * 0.58, bodyH + cabinH * 0.75, 0.06), bodyMat);
+  doorPanel.position.set(-cabinLen * 0.29, (bodyH + cabinH * 0.75) * 0.35, 0);
+  const doorWindow = new THREE.Mesh(new THREE.BoxGeometry(cabinLen * 0.52, cabinH * 0.68, 0.04), glassMat);
+  doorWindow.position.set(-cabinLen * 0.29, cabinH * 0.7, 0);
+  const doorHandle = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 0.05), trimMat);
+  doorHandle.position.set(-cabinLen * 0.48, 0.36, 0.04);
   doorPivot.add(doorPanel, doorWindow, doorHandle);
   group.add(doorPivot);
 

@@ -68,6 +68,13 @@ export class CustomerRig {
   private counterX = 0;
   private readonly scratchCol = { x: 0, z: 0 };
 
+  // Adaptive AI state machine variables
+  private nervousTimer = 0;
+  private fidgetTimer = 0;
+  private glanceAtRadioTimer = 0;
+  private patienceTimer = 18.0; // Adapts if player delays behind counter
+  private isImpatient = false;
+
   private queueOffsetZ = 0;
   private queueTargetX = 0;
 
@@ -537,6 +544,15 @@ export class CustomerRig {
     this.wpIndex = 0;
   }
 
+  // Adaptive reaction when radio is playing or static sounds trigger
+  triggerRadioReaction(): void {
+    if (this.activeProfile?.isMonster) {
+      this.glanceAtRadioTimer = 2.4; // Glances towards the counter radio suspiciously
+    } else {
+      this.fidgetTimer = 1.6; // Human shoppers hum or look around
+    }
+  }
+
   promoteToCounterCenter(queuePos = 0): void {
     this.queueOffsetZ = queuePos * 1.5;
     this.queueTargetX = queuePos === 0 ? 0 : (queuePos % 2 === 1 ? -0.2 : 0.2);
@@ -680,6 +696,12 @@ export class CustomerRig {
       this.bodyYaw += diff * Math.min(1, dt * 8);
       this.group.rotation.y = this.bodyYaw;
 
+      // Adaptive patience / nervousness timer at counter
+      this.patienceTimer -= dt;
+      if (this.patienceTimer <= 0) {
+        this.isImpatient = true;
+      }
+
       this.reachT = Math.min(1, this.reachT + dt * 2.0);
       const rEase = 1 - Math.pow(1 - this.reachT, 2);
       if (this.reachT > 0.65) {
@@ -688,12 +710,20 @@ export class CustomerRig {
         this.cashMesh.visible = true;
       }
 
-      const breath = Math.sin(elapsed * 2.0);
-      const sway = Math.sin(elapsed * 0.85) * 0.018;
+      const breathSpeed = this.isImpatient ? 3.4 : 2.0;
+      const breath = Math.sin(elapsed * breathSpeed);
+      const sway = Math.sin(elapsed * 0.85) * (this.isImpatient ? 0.038 : 0.018);
       this.pelvisGroup.position.y = 0.86 + breath * 0.006;
       this.torsoGroup.scale.set(1 + breath * 0.012, 1, 1 + breath * 0.014);
       this.torsoGroup.rotation.y += (sway - this.torsoGroup.rotation.y) * damp;
       this.torsoGroup.rotation.z += (sway * 0.5 - this.torsoGroup.rotation.z) * damp;
+
+      // Impatient fidgeting: taps foot, shifts weight
+      if (this.isImpatient) {
+        this.fidgetTimer += dt;
+        const footTap = Math.sin(this.fidgetTimer * 12) * 0.12;
+        this.ankleR.rotation.x += (footTap - this.ankleR.rotation.x) * damp;
+      }
 
       this.shoulderL.rotation.x += (-0.06 + breath * 0.02 - this.shoulderL.rotation.x) * damp;
       this.elbowL.rotation.x += (-0.18 - this.elbowL.rotation.x) * damp;
@@ -728,11 +758,15 @@ export class CustomerRig {
       this.ankleR.rotation.x += (0 - this.ankleR.rotation.x) * damp;
     }
 
-    // Head tracking / 180-deg monster snap
+    // Head tracking / adaptive radio glance / 180-deg monster snap
     let targetYaw = 0;
     let targetPitch = 0;
     if (this.headSnapTimer > 0) {
       targetYaw = Math.PI;
+    } else if (this.glanceAtRadioTimer > 0) {
+      this.glanceAtRadioTimer -= dt;
+      targetYaw = -0.72; // Suspiciously glaring at the radio on the counter
+      targetPitch = -0.15;
     } else if (this.phase === 'at_counter') {
       const dx = playerPos.x - this.group.position.x;
       const dz = playerPos.z - this.group.position.z;
