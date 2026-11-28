@@ -42,6 +42,10 @@ export class FpsController {
     this.obstacles.push({ minX, maxX, minZ, maxZ });
   }
 
+  getObstacles(): readonly ObstacleBox[] {
+    return this.obstacles;
+  }
+
   setDynamicObstacles(boxes: ObstacleBox[]): void {
     this.dynamicObstacles = boxes;
   }

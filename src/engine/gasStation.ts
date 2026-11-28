@@ -7,9 +7,12 @@ import {
   createCarSeatFabricMaterial,
   createCeilingTilePbr,
   createCinderblockPbr,
+  createCorrugatedTinPbr,
   createFloorPbr,
   createFuelPriceSignPbr,
+  createGravelShoulderPbr,
   createOilStainedConcretePbr,
+  createRuralWoodSidingPbr,
   createWeatheredBrickPbr,
   createWetAsphaltPbr,
   createWoodCounterPbr,
@@ -51,10 +54,17 @@ export interface CarSlotState {
   onLeft?: () => void;
 }
 
+export interface PumpSpot {
+  x: number;
+  z: number;
+  island: number;
+}
+
 export interface GasStationScene {
   interactables: THREE.Object3D[];
   cctvCameras: CctvCameraInfo[];
   carSpots: { x: number; z: number }[];
+  pumpSpots: PumpSpot[];
   triggerDoorSwing: () => void;
   triggerBathroomDoorSwing: () => void;
   setCarDriverVisible: (slot: number, visible: boolean) => void;
@@ -189,33 +199,58 @@ function createModernCar(
   const cabinGlassH = variant === 'suv' ? 0.62 : variant === 'pickup' ? 0.60 : 0.54;
   const roofY = beltY + cabinGlassH;
 
-  // Hollow lower body: floorpan, front hood/engine bay, rear trunk/bed, and side sills
-  const floorPan = new THREE.Mesh(new THREE.BoxGeometry(bodyLen - 0.1, 0.08, halfW * 2 - 0.04), trimMat);
+  // Hollow lower body: floorpan + sloped ExtrudeGeometry hood, rear deck & roof
+  const floorPan = new THREE.Mesh(new THREE.BoxGeometry(bodyLen - 0.14, 0.08, halfW * 2 - 0.06), trimMat);
   floorPan.position.set(0, floorY - 0.04, 0);
   floorPan.castShadow = true;
   group.add(floorPan);
 
-  const frontLen = Math.max(0.8, bodyLen * 0.5 - cabinFrontX);
-  const frontBay = new THREE.Mesh(new THREE.BoxGeometry(frontLen, beltH, halfW * 2), bodyMat);
-  frontBay.position.set(cabinFrontX + frontLen * 0.5, floorY + beltH * 0.5, 0);
+  const extrudeAlongZ = (shape: THREE.Shape, width: number, bevel = 0.035): THREE.ExtrudeGeometry => {
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth: width - bevel * 2,
+      bevelEnabled: true,
+      bevelThickness: bevel,
+      bevelSize: bevel,
+      bevelSegments: 2,
+    });
+    geo.translate(0, 0, -(width - bevel * 2) * 0.5);
+    return geo;
+  };
+
+  // Sloped front hood & bumper profile
+  const frontX = bodyLen * 0.5;
+  const hoodShape = new THREE.Shape();
+  hoodShape.moveTo(cabinFrontX, floorY);
+  hoodShape.lineTo(frontX - 0.08, floorY + 0.06);
+  hoodShape.lineTo(frontX, floorY + 0.22);
+  hoodShape.lineTo(frontX - 0.12, floorY + beltH * 0.72);
+  hoodShape.lineTo(cabinFrontX, beltY - 0.02);
+  hoodShape.closePath();
+  const frontBay = new THREE.Mesh(extrudeAlongZ(hoodShape, halfW * 2), bodyMat);
   frontBay.castShadow = true;
   group.add(frontBay);
 
-  const rearLen = Math.max(0.6, cabinBackX - -bodyLen * 0.5);
+  const rearX = -bodyLen * 0.5;
   if (variant === 'pickup') {
-    // Open pickup bed walls + floor
+    const rearLen = Math.max(0.6, cabinBackX - rearX);
     const bedFloor = new THREE.Mesh(new THREE.BoxGeometry(rearLen, 0.12, halfW * 2), trimMat);
-    bedFloor.position.set(-bodyLen * 0.5 + rearLen * 0.5, floorY + 0.08, 0);
+    bedFloor.position.set(rearX + rearLen * 0.5, floorY + 0.08, 0);
     const bedLeft = new THREE.Mesh(new THREE.BoxGeometry(rearLen, beltH, 0.1), bodyMat);
     bedLeft.position.set(bedFloor.position.x, floorY + beltH * 0.5, halfW - 0.05);
     const bedRight = new THREE.Mesh(new THREE.BoxGeometry(rearLen, beltH, 0.1), bodyMat);
     bedRight.position.set(bedFloor.position.x, floorY + beltH * 0.5, -(halfW - 0.05));
     const tailgate = new THREE.Mesh(new THREE.BoxGeometry(0.1, beltH, halfW * 2), bodyMat);
-    tailgate.position.set(-bodyLen * 0.5 + 0.05, floorY + beltH * 0.5, 0);
+    tailgate.position.set(rearX + 0.05, floorY + beltH * 0.5, 0);
     group.add(bedFloor, bedLeft, bedRight, tailgate);
   } else {
-    const rearBay = new THREE.Mesh(new THREE.BoxGeometry(rearLen, beltH, halfW * 2), bodyMat);
-    rearBay.position.set(-bodyLen * 0.5 + rearLen * 0.5, floorY + beltH * 0.5, 0);
+    const rearShape = new THREE.Shape();
+    rearShape.moveTo(rearX + 0.08, floorY + 0.06);
+    rearShape.lineTo(cabinBackX, floorY);
+    rearShape.lineTo(cabinBackX, beltY - 0.02);
+    rearShape.lineTo(rearX + 0.08, floorY + beltH * (variant === 'suv' ? 0.94 : 0.78));
+    rearShape.lineTo(rearX, floorY + 0.22);
+    rearShape.closePath();
+    const rearBay = new THREE.Mesh(extrudeAlongZ(rearShape, halfW * 2), bodyMat);
     rearBay.castShadow = true;
     group.add(rearBay);
   }
@@ -223,9 +258,11 @@ function createModernCar(
   // Right (passenger) side lower door skin + rocker sills on both sides
   const rightSideLower = new THREE.Mesh(new THREE.BoxGeometry(cabinLen, beltH, 0.08), bodyMat);
   rightSideLower.position.set(cabinCx, floorY + beltH * 0.5, -(halfW - 0.04));
+  const rightHandle = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.035, 0.04), trimMat);
+  rightHandle.position.set(cabinCx + 0.15, beltY - 0.1, -(halfW + 0.01));
   const leftSill = new THREE.Mesh(new THREE.BoxGeometry(cabinLen, 0.12, 0.1), trimMat);
   leftSill.position.set(cabinCx, floorY + 0.04, halfW - 0.05);
-  group.add(rightSideLower, leftSill);
+  group.add(rightSideLower, rightHandle, leftSill);
 
   // Rear left quarter panel behind driver door (for sedan/suv/ev)
   const doorLen = Math.min(1.22, cabinLen * 0.56);
@@ -236,10 +273,16 @@ function createModernCar(
     group.add(rearQuarter);
   }
 
-  // Hollow Greenhouse: Roof + A/B/C Pillars (no solid box blocking the interior!)
+  // Hollow Greenhouse: Smooth Extruded Roof + A/B/C Pillars
   const roofTopLen = cabinLen * 0.72;
-  const roof = new THREE.Mesh(new THREE.BoxGeometry(roofTopLen, 0.06, 1.56), bodyMat);
-  roof.position.set(cabinCx - cabinLen * 0.04, roofY, 0);
+  const roofCx = cabinCx - cabinLen * 0.04;
+  const roofShape = new THREE.Shape();
+  roofShape.moveTo(roofCx - roofTopLen * 0.5, roofY - 0.03);
+  roofShape.lineTo(roofCx + roofTopLen * 0.5, roofY - 0.03);
+  roofShape.lineTo(roofCx + roofTopLen * 0.44, roofY + 0.035);
+  roofShape.lineTo(roofCx - roofTopLen * 0.44, roofY + 0.035);
+  roofShape.closePath();
+  const roof = new THREE.Mesh(extrudeAlongZ(roofShape, 1.54, 0.025), bodyMat);
   roof.castShadow = true;
   group.add(roof);
 
@@ -402,19 +445,34 @@ function createModernCar(
   doorPivot.add(doorPanel, doorInnerCard, doorWindow, doorTopFrame, doorHandle);
   group.add(doorPivot);
 
-  const grille = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.28, 1.35), trimMat);
-  grille.position.set(bodyLen * 0.5 + 0.01, floorY + 0.22, 0);
+  const grille = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.24, 1.24), trimMat);
+  grille.position.set(bodyLen * 0.5 + 0.01, floorY + 0.21, 0);
   group.add(grille);
-
-  for (const mz of [-1.0, 1.0]) {
-    const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.09, 0.16), bodyMat);
-    mirror.position.set(cabinFrontX - 0.06, beltY + 0.06, mz);
-    group.add(mirror);
+  for (let gs = -1; gs <= 1; gs++) {
+    const slat = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.025, 1.16), alloyMat);
+    slat.position.set(bodyLen * 0.5 + 0.02, floorY + 0.21 + gs * 0.065, 0);
+    group.add(slat);
   }
 
-  const tireGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.24, 16);
-  const rimGeo = new THREE.CylinderGeometry(0.21, 0.21, 0.25, 12);
-  const spokeGeo = new THREE.BoxGeometry(0.36, 0.04, 0.26);
+  // Front & Rear License Plates
+  const plateFront = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.14, 0.32), alloyMat);
+  plateFront.position.set(bodyLen * 0.5 + 0.03, floorY + 0.1, 0);
+  const plateRear = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.14, 0.32), alloyMat);
+  plateRear.position.set(-bodyLen * 0.5 - 0.02, floorY + 0.2, 0);
+  group.add(plateFront, plateRear);
+
+  for (const mz of [-0.98, 0.98]) {
+    const stalk = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.04, 0.1), trimMat);
+    stalk.position.set(cabinFrontX - 0.04, beltY + 0.04, mz * 0.94);
+    const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.09, 0.15), bodyMat);
+    mirror.position.set(cabinFrontX - 0.06, beltY + 0.06, mz);
+    group.add(stalk, mirror);
+  }
+
+  const tireGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.24, 18);
+  const rimGeo = new THREE.CylinderGeometry(0.21, 0.21, 0.25, 14);
+  const spokeGeo = new THREE.BoxGeometry(0.36, 0.032, 0.26);
+  const archGeo = new THREE.TorusGeometry(0.39, 0.045, 6, 14, Math.PI);
   const wxOff = bodyLen * 0.31;
   for (const [wx, wz] of [[-wxOff, -0.92], [wxOff, -0.92], [-wxOff, 0.92], [wxOff, 0.92]] as const) {
     const tire = new THREE.Mesh(tireGeo, trimMat);
@@ -425,11 +483,13 @@ function createModernCar(
     rim.position.copy(tire.position);
     const caliper = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.12, 0.22), caliperMat);
     caliper.position.set(wx + 0.08, 0.34, wz);
-    group.add(tire, rim, caliper);
-    for (let s = 0; s < 3; s++) {
+    const arch = new THREE.Mesh(archGeo, trimMat);
+    arch.position.set(wx, 0.34, wz > 0 ? halfW + 0.01 : -(halfW + 0.01));
+    group.add(tire, rim, caliper, arch);
+    for (let s = 0; s < 5; s++) {
       const spoke = new THREE.Mesh(spokeGeo, alloyMat);
       spoke.position.copy(tire.position);
-      spoke.rotation.z = (s * Math.PI) / 3;
+      spoke.rotation.z = (s * Math.PI) / 5;
       group.add(spoke);
     }
   }
@@ -440,8 +500,8 @@ function createModernCar(
     group.add(hl);
   }
 
-  const taillight = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.11, 1.68), taillightMat);
-  taillight.position.set(-bodyLen * 0.5 - 0.01, floorY + 0.34, 0);
+  const taillight = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.09, 1.72), taillightMat);
+  taillight.position.set(-bodyLen * 0.5 - 0.01, floorY + 0.35, 0);
   group.add(taillight);
 
   const headlight = new THREE.SpotLight('#eef7ff', 4.5, 28, Math.PI / 5, 0.5);
@@ -616,17 +676,22 @@ export function buildGasStationScene(
   fps.addObstacle(-8.0, -0.85, -6.12, -5.88);
   fps.addObstacle(0.85, 8.0, -6.12, -5.88);
 
-  // Neon OPEN & BEER Window Signs + Promo Posters + Missing-Person Bulletin Board
+  // Neon OPEN, ICE & BAIT Window Signs + Missing-Person Bulletin Board + Gabled Tin Porch Overhang
   const openSign = new THREE.Mesh(
     new THREE.PlaneGeometry(1.1, 0.45),
     new THREE.MeshBasicMaterial({ map: createSignTexture('OPEN 24H', '#120810', '#ff4d6d') }),
   );
   openSign.position.set(-2.2, 2.15, -5.88);
-  const beerSign = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.1, 0.45),
-    new THREE.MeshBasicMaterial({ map: createSignTexture('ICE COLD', '#0a1424', '#5ce1e6') }),
+  const iceSign = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.95, 0.42),
+    new THREE.MeshBasicMaterial({ map: createSignTexture('ICE', '#0a1424', '#5ce1e6') }),
   );
-  beerSign.position.set(2.2, 2.15, -5.88);
+  iceSign.position.set(2.0, 2.15, -5.88);
+  const baitSign = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.05, 0.42),
+    new THREE.MeshBasicMaterial({ map: createSignTexture('LIVE BAIT', '#0b1810', '#6ef07a') }),
+  );
+  baitSign.position.set(4.8, 2.15, -5.88);
   const bulletin = new THREE.Mesh(
     new THREE.BoxGeometry(1.3, 0.9, 0.06),
     new THREE.MeshStandardMaterial({
@@ -634,7 +699,45 @@ export function buildGasStationScene(
     }),
   );
   bulletin.position.set(-5.2, 1.75, 6.35);
-  scene.add(openSign, beerSign, bulletin);
+  scene.add(openSign, iceSign, baitSign, bulletin);
+
+  // Rural Gabled Corrugated Tin Porch Overhang + Wooden Posts
+  const tinPbr = createCorrugatedTinPbr();
+  const tinRoofMat = new THREE.MeshStandardMaterial({
+    map: tinPbr.map,
+    bumpMap: tinPbr.bumpMap,
+    bumpScale: 0.025,
+    roughnessMap: tinPbr.roughnessMap,
+    metalness: 0.62,
+    roughness: 0.44,
+  });
+  const sidingPbr = createRuralWoodSidingPbr();
+  const cedarMat = new THREE.MeshStandardMaterial({
+    map: sidingPbr.map,
+    bumpMap: sidingPbr.bumpMap,
+    bumpScale: 0.02,
+    roughnessMap: sidingPbr.roughnessMap,
+    roughness: 0.84,
+  });
+  const porchRoof = new THREE.Mesh(new THREE.BoxGeometry(16.6, 0.1, 1.85), tinRoofMat);
+  porchRoof.position.set(0, 3.62, -6.78);
+  porchRoof.rotation.x = 0.22;
+  const porchFascia = new THREE.Mesh(new THREE.BoxGeometry(16.64, 0.14, 0.08), cedarMat);
+  porchFascia.position.set(0, 3.4, -7.65);
+  const gableLeft = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.1, 1.9), tinRoofMat);
+  gableLeft.position.set(-1.05, 4.05, -6.78);
+  gableLeft.rotation.z = 0.36;
+  const gableRight = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.1, 1.9), tinRoofMat);
+  gableRight.position.set(1.05, 4.05, -6.78);
+  gableRight.rotation.z = -0.36;
+  scene.add(porchRoof, porchFascia, gableLeft, gableRight);
+  for (const postX of [-7.6, -2.4, 2.4, 7.6]) {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.18, 3.42, 0.18), cedarMat);
+    post.position.set(postX, 1.71, -7.52);
+    post.castShadow = true;
+    scene.add(post);
+    fps.addObstacle(postX - 0.14, postX + 0.14, -7.66, -7.38);
+  }
 
   // Swinging Double Front Glass Doors (no mullion clipping)
   const doorFrameMat = new THREE.MeshStandardMaterial({ color: '#c4cad4', metalness: 0.65, roughness: 0.3 });
@@ -807,29 +910,46 @@ export function buildGasStationScene(
   scene.add(counterTop);
   fps.addObstacle(-2.66, 2.66, 2.12, 3.18);
 
-  // Glowing Roller Grill / Hot-Dog Warmer
-  const grillBase = new THREE.Mesh(
-    new THREE.BoxGeometry(0.58, 0.14, 0.42),
-    new THREE.MeshStandardMaterial({ color: '#b4bcc8', metalness: 0.75, roughness: 0.25 }),
-  );
+  // Glowing Roller Grill / Hot-Dog Warmer + Lottery Display + Cigarette Rack Behind Counter
+  const chromeMat = new THREE.MeshStandardMaterial({ color: '#b4bcc8', metalness: 0.78, roughness: 0.24 });
+  const grillBase = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.14, 0.44), chromeMat);
   grillBase.position.set(1.9, 1.08, 2.65);
   const grillGlow = new THREE.Mesh(
-    new THREE.BoxGeometry(0.5, 0.06, 0.34),
+    new THREE.BoxGeometry(0.52, 0.06, 0.34),
     new THREE.MeshBasicMaterial({ color: '#ff944d' }),
   );
   grillGlow.position.set(1.9, 1.18, 2.65);
-  scene.add(grillBase, grillGlow);
+  const sneezeGuard = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.22, 0.42), glassMat);
+  sneezeGuard.position.set(1.9, 1.28, 2.65);
 
-  // Coffee station & trash bin
+  const lotteryCase = new THREE.Mesh(
+    new THREE.BoxGeometry(0.55, 0.34, 0.24),
+    new THREE.MeshStandardMaterial({ color: '#e6b822', roughness: 0.4 }),
+  );
+  lotteryCase.position.set(-0.2, 1.18, 2.48);
+  lotteryCase.rotation.x = -0.3;
+
+  // Behind-counter tobacco/cigarette rack
+  const cigRack = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.5, 0.26), new THREE.MeshStandardMaterial({ color: '#2b303a', roughness: 0.6 }));
+  cigRack.position.set(0, 1.65, 4.85);
+  scene.add(grillBase, grillGlow, sneezeGuard, lotteryCase, cigRack);
+
+  // Coffee & Dual-Bowl Slushie Station
   const coffeeStation = new THREE.Mesh(
-    new THREE.BoxGeometry(1.1, 0.85, 0.65),
+    new THREE.BoxGeometry(0.9, 0.78, 0.58),
     new THREE.MeshStandardMaterial({ color: '#2b2e35', metalness: 0.45, roughness: 0.4 }),
   );
-  coffeeStation.position.set(-6.5, 1.4, 5.85);
-  const coffeeCounter = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.96, 0.85), woodMat);
-  coffeeCounter.position.set(-6.5, 0.48, 5.85);
-  scene.add(coffeeStation, coffeeCounter);
-  fps.addObstacle(-7.25, -5.75, 5.35, 6.35);
+  coffeeStation.position.set(-6.75, 1.37, 5.85);
+  const slushieBase = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.45, 0.55), chromeMat);
+  slushieBase.position.set(-5.95, 1.2, 5.85);
+  const slushieRed = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.36, 0.36), new THREE.MeshBasicMaterial({ color: '#ff4252' }));
+  slushieRed.position.set(-6.08, 1.6, 5.85);
+  const slushieBlue = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.36, 0.36), new THREE.MeshBasicMaterial({ color: '#38c8ff' }));
+  slushieBlue.position.set(-5.82, 1.6, 5.85);
+  const coffeeCounter = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.96, 0.85), woodMat);
+  coffeeCounter.position.set(-6.45, 0.48, 5.85);
+  scene.add(coffeeStation, slushieBase, slushieRed, slushieBlue, coffeeCounter);
+  fps.addObstacle(-7.35, -5.55, 5.35, 6.35);
 
   const registerGroup = new THREE.Group();
   registerGroup.userData.interactId = 'register';
@@ -917,32 +1037,59 @@ export function buildGasStationScene(
   scene.add(monitorsGroup);
   interactables.push(monitorsGroup);
 
-  // 6. Shopping Aisles & Coolers
-  const shelfMat = new THREE.MeshStandardMaterial({ color: '#3b414b', roughness: 0.68 });
-  const addShelf = (cx: number, cz: number, w: number, h: number, d: number): void => {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), shelfMat);
-    m.position.set(cx, h * 0.5, cz);
-    m.castShadow = true;
-    m.receiveShadow = true;
-    scene.add(m);
+  // 6. Multi-Tier Gondola Shelves & Glass-Door Coolers with Instanced 3D Products
+  const shelfMat = new THREE.MeshStandardMaterial({ color: '#3b414b', roughness: 0.65, metalness: 0.3 });
+  const shelfDeckMat = new THREE.MeshStandardMaterial({ color: '#c4cad4', roughness: 0.5, metalness: 0.2 });
+  const addGondolaShelf = (cx: number, cz: number, w: number, h: number, d: number, tiers: number): void => {
+    const spine = new THREE.Mesh(new THREE.BoxGeometry(0.08, h, d - 0.1), shelfMat);
+    spine.position.set(cx, h * 0.5, cz);
+    const base = new THREE.Mesh(new THREE.BoxGeometry(w, 0.16, d), shelfMat);
+    base.position.set(cx, 0.08, cz);
+    scene.add(spine, base);
+    for (let t = 1; t <= tiers; t++) {
+      const ty = 0.18 + (t / (tiers + 0.2)) * (h - 0.24);
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(w - 0.04, 0.04, d - 0.04), shelfDeckMat);
+      deck.position.set(cx, ty, cz);
+      deck.castShadow = true;
+      deck.receiveShadow = true;
+      scene.add(deck);
+    }
     fps.addObstacle(cx - w * 0.5, cx + w * 0.5, cz - d * 0.5, cz + d * 0.5);
   };
-  addShelf(-7.35, -1.2, 0.9, 2.1, 6.2);
-  addShelf(-4.2, -1.2, 1.1, 1.65, 3.6);
-  addShelf(3.8, -1.2, 1.1, 1.65, 3.6);
-  addShelf(7.35, -1.0, 0.9, 2.4, 6.4);
+  addGondolaShelf(-7.35, -1.2, 0.9, 2.1, 6.2, 4);
+  addGondolaShelf(-4.2, -1.2, 1.1, 1.65, 3.6, 3);
+  addGondolaShelf(3.8, -1.2, 1.1, 1.65, 3.6, 3);
+
+  // Glass-Door Walk-In Coolers (x = 7.35, z = -1.0) with visible interior drink rows
+  const coolerFrame = new THREE.Mesh(new THREE.BoxGeometry(0.9, 2.4, 6.4), shelfMat);
+  coolerFrame.position.set(7.45, 1.2, -1.0);
+  scene.add(coolerFrame);
+  fps.addObstacle(6.9, 7.8, -4.2, 2.2);
 
   const coolerGlow = new THREE.Mesh(
-    new THREE.PlaneGeometry(5.8, 1.9),
-    new THREE.MeshBasicMaterial({ color: '#8adcf5' }),
+    new THREE.PlaneGeometry(5.8, 1.95),
+    new THREE.MeshBasicMaterial({ color: '#9ee8ff' }),
   );
-  coolerGlow.position.set(6.88, 1.3, -1.0);
+  coolerGlow.position.set(6.98, 1.3, -1.0);
   coolerGlow.rotation.y = -Math.PI / 2;
   scene.add(coolerGlow);
 
+  for (let d = 0; d < 4; d++) {
+    const dz = -3.15 + d * 1.44;
+    const cGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.32, 1.92), glassMat);
+    cGlass.position.set(6.88, 1.3, dz);
+    cGlass.rotation.y = -Math.PI / 2;
+    const cHandle = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.48, 0.04), chromeMat);
+    cHandle.position.set(6.84, 1.25, dz + 0.52);
+    scene.add(cGlass, cHandle);
+  }
+
+  // Instanced 3D Cans, Bottles & Snack Boxes across Gondolas & Coolers
   const canGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.16, 8);
   const canMat = new THREE.MeshStandardMaterial({ roughness: 0.3, metalness: 0.55 });
-  const canInst = new THREE.InstancedMesh(canGeo, canMat, 96);
+  const canInst = new THREE.InstancedMesh(canGeo, canMat, 144);
+  const boxGeo = new THREE.BoxGeometry(0.18, 0.24, 0.14);
+  const boxInst = new THREE.InstancedMesh(boxGeo, new THREE.MeshStandardMaterial({ roughness: 0.65 }), 64);
   const dummy = new THREE.Object3D();
   const palette = [
     new THREE.Color('#c94a38'),
@@ -952,10 +1099,13 @@ export function buildGasStationScene(
     new THREE.Color('#a65c8e'),
   ];
   let idx = 0;
-  for (const sx of [-6.85, -3.6, 3.2, 4.4]) {
-    for (let row = 0; row < 3; row++) {
-      for (let col = 0; col < 8; col++) {
-        dummy.position.set(sx, 0.45 + row * 0.48, -2.7 + col * 0.42);
+  for (const sx of [-7.05, -3.78, 3.38, 4.22, 6.92]) {
+    const rows = sx > 6 ? 4 : 3;
+    const cols = sx > 6 ? 8 : 6;
+    for (let row = 0; row < rows; row++) {
+      for (let col = 0; col < cols; col++) {
+        if (idx >= 144) break;
+        dummy.position.set(sx, 0.34 + row * 0.44, -2.75 + col * 0.46);
         dummy.updateMatrix();
         canInst.setMatrixAt(idx, dummy.matrix);
         canInst.setColorAt(idx, palette[(row + col) % palette.length]!);
@@ -963,9 +1113,28 @@ export function buildGasStationScene(
       }
     }
   }
+  canInst.count = idx;
   canInst.instanceMatrix.needsUpdate = true;
   if (canInst.instanceColor) canInst.instanceColor.needsUpdate = true;
   scene.add(canInst);
+
+  let bIdx = 0;
+  for (const bx of [-4.58, 3.42]) {
+    for (let row = 0; row < 3; row++) {
+      for (let col = 0; col < 10; col++) {
+        if (bIdx >= 64) break;
+        dummy.position.set(bx, 0.38 + row * 0.46, -2.7 + col * 0.32);
+        dummy.updateMatrix();
+        boxInst.setMatrixAt(bIdx, dummy.matrix);
+        boxInst.setColorAt(bIdx, palette[(row * 2 + col) % palette.length]!);
+        bIdx++;
+      }
+    }
+  }
+  boxInst.count = bIdx;
+  boxInst.instanceMatrix.needsUpdate = true;
+  if (boxInst.instanceColor) boxInst.instanceColor.needsUpdate = true;
+  scene.add(boxInst);
 
   // 7. Outdoor Props: Sidewalk Apron, Ice Chest, Vending, Brick Dumpster Enclosure, Lot, Fuel Island
   const oilConcretePbr = createOilStainedConcretePbr();
@@ -1001,11 +1170,47 @@ export function buildGasStationScene(
     new THREE.MeshStandardMaterial({ color: '#dbe8f5', roughness: 0.4 }),
   );
   iceChest.position.set(-3.2, 0.54, -6.55);
+
+  // Propane Tank Exchange Cage (x = -6.2, z = -6.55)
+  const cageFrame = new THREE.Mesh(
+    new THREE.BoxGeometry(1.6, 1.5, 0.85),
+    new THREE.MeshStandardMaterial({ color: '#58616e', wireframe: true }),
+  );
+  cageFrame.position.set(-6.2, 0.82, -6.55);
+  const propaneMat = new THREE.MeshStandardMaterial({ color: '#edf2f7', roughness: 0.45 });
+  for (const pxOff of [-0.45, 0, 0.45]) {
+    for (const pyOff of [0.35, 1.05]) {
+      const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.46, 10), propaneMat);
+      tank.position.set(-6.2 + pxOff, pyOff, -6.55);
+      scene.add(tank);
+    }
+  }
+
+  // Firewood Rack (x = 5.8, z = -6.55)
+  const fwRack = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.1, 0.55), new THREE.MeshStandardMaterial({ color: '#262930', wireframe: true }));
+  fwRack.position.set(5.8, 0.62, -6.55);
+  const logMat = new THREE.MeshStandardMaterial({ color: '#6b492e', roughness: 0.92 });
+  for (let row = 0; row < 3; row++) {
+    for (let col = 0; col < 5; col++) {
+      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.48, 7), logMat);
+      log.rotation.x = Math.PI / 2;
+      log.position.set(5.32 + col * 0.24, 0.22 + row * 0.17, -6.55);
+      scene.add(log);
+    }
+  }
+
+  // Vintage Glowing Soda Machine (x = 3.4, z = -6.55)
   const vending = new THREE.Mesh(
-    new THREE.BoxGeometry(1.1, 2.0, 0.85),
-    new THREE.MeshStandardMaterial({ color: '#a82c2c', emissive: '#ff6644', emissiveIntensity: 0.25 }),
+    new THREE.BoxGeometry(1.05, 1.98, 0.82),
+    new THREE.MeshStandardMaterial({ color: '#a82c2c', roughness: 0.35 }),
   );
   vending.position.set(3.4, 1.04, -6.55);
+  const vendFront = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.78, 1.25),
+    new THREE.MeshBasicMaterial({ map: createSignTexture('COLD DRINKS', '#1b2840', '#8ef0ff', '50¢') }),
+  );
+  vendFront.position.set(3.4, 1.28, -6.97);
+  vendFront.rotation.y = Math.PI;
   const outdoorTrash = new THREE.Mesh(
     new THREE.CylinderGeometry(0.28, 0.24, 0.85, 10),
     new THREE.MeshStandardMaterial({ color: '#2b3038', roughness: 0.7 }),
@@ -1026,8 +1231,10 @@ export function buildGasStationScene(
   encLeft.position.set(-14.3, 0.95, -5.5);
   const encRight = new THREE.Mesh(new THREE.BoxGeometry(0.2, 1.9, 2.2), brickMat);
   encRight.position.set(-11.3, 0.95, -5.5);
-  scene.add(iceChest, vending, outdoorTrash, dumpster, dumpsterLid, encBack, encLeft, encRight);
+  scene.add(iceChest, cageFrame, fwRack, vending, vendFront, outdoorTrash, dumpster, dumpsterLid, encBack, encLeft, encRight);
   fps.addObstacle(-4.0, -2.4, -7.0, -6.1);
+  fps.addObstacle(-7.05, -5.35, -7.0, -6.1);
+  fps.addObstacle(5.05, 6.55, -7.0, -6.1);
   fps.addObstacle(2.8, 4.0, -7.0, -6.1);
   fps.addObstacle(-1.9, -1.3, -6.9, -6.2);
   fps.addObstacle(-14.45, -11.15, -6.65, -4.35);
@@ -1070,37 +1277,52 @@ export function buildGasStationScene(
     scene.add(stop);
   }
 
-  // Rural Route 9 Highway Markings (dashed yellow center + white fog lines)
+  // Rural Route 9 Highway Markings + Gravel Shoulder
+  const gravelPbr = createGravelShoulderPbr();
+  const gravelMat = new THREE.MeshStandardMaterial({
+    map: gravelPbr.map,
+    bumpMap: gravelPbr.bumpMap,
+    bumpScale: 0.025,
+    roughnessMap: gravelPbr.roughnessMap,
+    roughness: 0.95,
+  });
+  const gravelShoulder = new THREE.Mesh(new THREE.PlaneGeometry(90, 2.2), gravelMat);
+  gravelShoulder.rotation.x = -Math.PI / 2;
+  gravelShoulder.position.set(0, 0.005, -27.2);
+  scene.add(gravelShoulder);
+
   const fogLineMat = new THREE.MeshBasicMaterial({ color: '#d8dee6', opacity: 0.55, transparent: true });
   const fogNear = new THREE.Mesh(new THREE.PlaneGeometry(80, 0.14), fogLineMat);
   fogNear.rotation.x = -Math.PI / 2;
-  fogNear.position.set(0, 0.01, -18.5);
+  fogNear.position.set(0, 0.01, -20.6);
   scene.add(fogNear);
   for (let hx = -36; hx <= 36; hx += 6) {
     const dash = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 0.14), lineMat);
     dash.rotation.x = -Math.PI / 2;
-    dash.position.set(hx, 0.01, -22.5);
+    dash.position.set(hx, 0.01, -23.8);
     scene.add(dash);
   }
 
-  // Wooden Perimeter Guardrails + Distant Appalachian Tree Line Silhouettes
+  // Wooden Perimeter Guardrails + Multi-Tiered Appalachian Pine Treeline
   const guardrailMat = new THREE.MeshStandardMaterial({ color: '#4d3e30', roughness: 0.9 });
   for (const gx of [-15.5, 15.5]) {
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, 8.5), guardrailMat);
-    rail.position.set(gx, 0.65, -9.5);
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, 11.5), guardrailMat);
+    rail.position.set(gx, 0.65, -11.5);
     scene.add(rail);
-    for (const gz of [-13.2, -9.5, -5.8]) {
+    for (const gz of [-16.5, -11.5, -6.5]) {
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.85, 0.22), guardrailMat);
       post.position.set(gx, 0.425, gz);
       scene.add(post);
     }
   }
-  const treeMat = new THREE.MeshStandardMaterial({ color: '#0c1412', roughness: 0.95 });
-  for (let tx = -34; tx <= 34; tx += 4.5) {
-    const h = 4.5 + ((Math.abs(tx * 17) % 7) * 0.6);
-    const tree = new THREE.Mesh(new THREE.ConeGeometry(1.8, h, 7), treeMat);
-    tree.position.set(tx, h * 0.5, -31 - (Math.abs(tx) % 3));
-    scene.add(tree);
+  const treeMat = new THREE.MeshStandardMaterial({ color: '#0c1612', roughness: 0.95 });
+  for (let tx = -36; tx <= 36; tx += 3.8) {
+    const h = 4.8 + ((Math.abs(tx * 17) % 7) * 0.65);
+    const treeLow = new THREE.Mesh(new THREE.ConeGeometry(2.0, h * 0.65, 7), treeMat);
+    treeLow.position.set(tx, h * 0.32, -30.5 - (Math.abs(tx) % 3));
+    const treeTop = new THREE.Mesh(new THREE.ConeGeometry(1.4, h * 0.55, 7), treeMat);
+    treeTop.position.set(tx, h * 0.7, treeLow.position.z);
+    scene.add(treeLow, treeTop);
   }
 
   // Exterior Lot Light Poles with Concrete Plinths
@@ -1108,92 +1330,133 @@ export function buildGasStationScene(
   const lotLightFixtureMat = new THREE.MeshBasicMaterial({ color: '#fff3d1' });
   for (const lpx of [-14.5, 14.5]) {
     const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 0.6, 10), wheelStopMat);
-    plinth.position.set(lpx, 0.3, -15.5);
+    plinth.position.set(lpx, 0.3, -18.5);
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, 6.2, 10), poleMat);
-    pole.position.set(lpx, 3.2, -15.5);
+    pole.position.set(lpx, 3.2, -18.5);
     const arm = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.1, 0.12), poleMat);
-    arm.position.set(lpx > 0 ? lpx - 0.6 : lpx + 0.6, 6.25, -15.5);
+    arm.position.set(lpx > 0 ? lpx - 0.6 : lpx + 0.6, 6.25, -18.5);
     const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.1, 0.32), lotLightFixtureMat);
-    lamp.position.set(lpx > 0 ? lpx - 1.2 : lpx + 1.2, 6.2, -15.5);
+    lamp.position.set(lpx > 0 ? lpx - 1.2 : lpx + 1.2, 6.2, -18.5);
     scene.add(plinth, pole, arm, lamp);
-    fps.addObstacle(lpx - 0.35, lpx + 0.35, -15.85, -15.15);
+    fps.addObstacle(lpx - 0.35, lpx + 0.35, -18.85, -18.15);
   }
 
-  // Pump Island with Oil-Stained Concrete, Safety Curb, Bollards & Detailed 2026 Dispensers
-  const island = new THREE.Mesh(new THREE.BoxGeometry(8.6, 0.18, 1.9), oilConcreteMat);
-  island.position.set(0, 0.08, -13.5);
-  island.receiveShadow = true;
-  const islandTrim = new THREE.Mesh(new THREE.BoxGeometry(8.66, 0.06, 1.96), yellowCurbMat);
-  islandTrim.position.set(0, 0.15, -13.5);
-  scene.add(island, islandTrim);
-  fps.addObstacle(-4.35, 4.35, -14.5, -12.5);
-
-  for (const [bx, bz] of [[-4.05, -12.55], [4.05, -12.55], [-4.05, -14.45], [4.05, -14.45], [0, -12.55], [0, -14.45]] as const) {
-    const bol = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.92, 10), yellowCurbMat);
-    bol.position.set(bx, 0.46, bz);
-    scene.add(bol);
-  }
-
+  // 2 Parallel Pump Islands (z = -12.6 & z = -16.6) with 6 Detailed Dispensers (TubeGeometry hoses, grade buttons, squeegee bins)
+  const islandZs = [-12.6, -16.6] as const;
+  const pumpXs = [-3.4, 0, 3.4] as const;
+  const pumpSpots: PumpSpot[] = [];
   const pumpMat = new THREE.MeshStandardMaterial({ color: '#a8332c', roughness: 0.4 });
   const pumpHeaderMat = new THREE.MeshStandardMaterial({ color: '#1c2432', roughness: 0.45 });
   const hoseMat = new THREE.MeshStandardMaterial({ color: '#141518', roughness: 0.8 });
   const lcdMat = new THREE.MeshBasicMaterial({ color: '#b8ffcf' });
   const pumpValanceMat = new THREE.MeshBasicMaterial({ color: '#ffb85c' });
-  for (const px of [-2.2, 2.2]) {
-    const pumpBase = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.24, 0.62), poleMat);
-    pumpBase.position.set(px, 0.28, -13.5);
-    const pumpBody = new THREE.Mesh(new THREE.BoxGeometry(0.72, 1.25, 0.54), pumpMat);
-    pumpBody.position.set(px, 1.02, -13.5);
-    const pumpTop = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.32, 0.62), pumpHeaderMat);
-    pumpTop.position.set(px, 1.8, -13.5);
-    const valance = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 0.16), pumpValanceMat);
-    valance.position.set(px, 1.8, -13.18);
-    const dialFront = new THREE.Mesh(new THREE.PlaneGeometry(0.48, 0.34), lcdMat);
-    dialFront.position.set(px, 1.28, -13.22);
-    const dialBack = new THREE.Mesh(new THREE.PlaneGeometry(0.48, 0.34), lcdMat);
-    dialBack.position.set(px, 1.28, -13.78);
-    dialBack.rotation.y = Math.PI;
-    const hose = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.025, 6, 12, Math.PI), hoseMat);
-    hose.position.set(px + 0.38, 1.05, -13.5);
-    hose.rotation.z = -Math.PI / 2;
-    scene.add(pumpBase, pumpBody, pumpTop, valance, dialFront, dialBack, hose);
-  }
+  const gradeColors = ['#35a854', '#d8a648', '#c93838'];
 
+  islandZs.forEach((iz, islandIdx) => {
+    const island = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.18, 1.85), oilConcreteMat);
+    island.position.set(0, 0.08, iz);
+    island.receiveShadow = true;
+    const islandTrim = new THREE.Mesh(new THREE.BoxGeometry(9.66, 0.06, 1.92), yellowCurbMat);
+    islandTrim.position.set(0, 0.15, iz);
+    scene.add(island, islandTrim);
+    fps.addObstacle(-4.85, 4.85, iz - 0.96, iz + 0.96);
+
+    for (const bx of [-4.65, -1.7, 1.7, 4.65]) {
+      for (const bzOff of [-0.88, 0.88]) {
+        const bol = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.92, 10), yellowCurbMat);
+        bol.position.set(bx, 0.46, iz + bzOff);
+        scene.add(bol);
+      }
+    }
+
+    // Trash & Squeegee Bins between pumps
+    for (const binX of [-1.7, 1.7]) {
+      const bin = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.82, 0.44), pumpHeaderMat);
+      bin.position.set(binX, 0.56, iz);
+      scene.add(bin);
+    }
+
+    for (const px of pumpXs) {
+      pumpSpots.push({ x: px, z: islandIdx === 0 ? -11.1 : -14.8, island: islandIdx });
+      const pumpBase = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.24, 0.62), poleMat);
+      pumpBase.position.set(px, 0.28, iz);
+      const pumpBody = new THREE.Mesh(new THREE.BoxGeometry(0.72, 1.25, 0.54), pumpMat);
+      pumpBody.position.set(px, 1.02, iz);
+      const pumpTop = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.32, 0.62), pumpHeaderMat);
+      pumpTop.position.set(px, 1.8, iz);
+      const valance = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 0.16), pumpValanceMat);
+      valance.position.set(px, 1.8, iz + 0.32);
+      const dialFront = new THREE.Mesh(new THREE.PlaneGeometry(0.48, 0.34), lcdMat);
+      dialFront.position.set(px, 1.3, iz + 0.28);
+      const dialBack = new THREE.Mesh(new THREE.PlaneGeometry(0.48, 0.34), lcdMat);
+      dialBack.position.set(px, 1.3, iz - 0.28);
+      dialBack.rotation.y = Math.PI;
+      const holster = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.24, 0.12), poleMat);
+      holster.position.set(px + 0.39, 1.12, iz);
+      const hoseCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(px + 0.38, 1.55, iz),
+        new THREE.Vector3(px + 0.56, 1.25, iz + 0.12),
+        new THREE.Vector3(px + 0.52, 0.72, iz + 0.08),
+        new THREE.Vector3(px + 0.4, 1.1, iz),
+      ]);
+      const hose = new THREE.Mesh(new THREE.TubeGeometry(hoseCurve, 12, 0.024, 6, false), hoseMat);
+      scene.add(pumpBase, pumpBody, pumpTop, valance, dialFront, dialBack, holster, hose);
+
+      for (let g = 0; g < 3; g++) {
+        const btn = new THREE.Mesh(
+          new THREE.BoxGeometry(0.11, 0.08, 0.03),
+          new THREE.MeshBasicMaterial({ color: gradeColors[g]! }),
+        );
+        btn.position.set(px - 0.16 + g * 0.16, 0.96, iz + 0.28);
+        scene.add(btn);
+      }
+    }
+  });
+
+  // Wide Rural Forecourt Canopy spanning both Pump Islands
   const canopyRoof = new THREE.Mesh(
-    new THREE.BoxGeometry(11.8, 0.52, 4.8),
+    new THREE.BoxGeometry(13.2, 0.52, 8.2),
     new THREE.MeshStandardMaterial({ color: '#2b303a', roughness: 0.5 }),
   );
-  canopyRoof.position.set(0, 4.9, -13.5);
+  canopyRoof.position.set(0, 4.9, -14.6);
   const canopyFascia = new THREE.Mesh(
-    new THREE.BoxGeometry(11.86, 0.14, 4.86),
+    new THREE.BoxGeometry(13.26, 0.16, 8.26),
     new THREE.MeshStandardMaterial({ color: '#a8332c', roughness: 0.45 }),
   );
-  canopyFascia.position.set(0, 4.72, -13.5);
+  canopyFascia.position.set(0, 4.72, -14.6);
   const ledDownMat = new THREE.MeshBasicMaterial({ color: '#ffebd0' });
-  for (const lx of [-3.2, 0, 3.2]) {
-    const ledPanel = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.1), ledDownMat);
-    ledPanel.rotation.x = Math.PI / 2;
-    ledPanel.position.set(lx, 4.63, -13.5);
-    scene.add(ledPanel);
+  for (const lz of [-12.6, -16.6]) {
+    for (const lx of [-3.4, 0, 3.4]) {
+      const ledPanel = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.1), ledDownMat);
+      ledPanel.rotation.x = Math.PI / 2;
+      ledPanel.position.set(lx, 4.63, lz);
+      scene.add(ledPanel);
+    }
   }
   const signMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(4.8, 1.15),
     new THREE.MeshBasicMaterial({ map: createSignTexture('GAS-N-GO', '#1e2738', '#ffb85c') }),
   );
-  signMesh.position.set(0, 4.92, -11.08);
+  signMesh.position.set(0, 4.92, -10.48);
   const pillarMat = new THREE.MeshStandardMaterial({ color: '#c4cad4', metalness: 0.4 });
-  for (const px of [-4.2, 4.2]) {
-    const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 4.8, 10), pillarMat);
-    pillar.position.set(px, 2.45, -13.5);
-    scene.add(pillar);
+  for (const px of [-4.6, 4.6]) {
+    for (const pz of [-12.6, -16.6]) {
+      const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 4.8, 10), pillarMat);
+      pillar.position.set(px, 2.45, pz);
+      scene.add(pillar);
+    }
   }
   scene.add(canopyRoof, canopyFascia, signMesh);
 
+  // Tall Illuminated Rural Fuel Price Totem + Roadside Route 9 Sign
   const fuelPricePbr = createFuelPriceSignPbr();
-  const pricePost = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 4.4, 8), pillarMat);
-  pricePost.position.set(-11.5, 2.2, -16.5);
+  for (const tpx of [-13.2, -11.8]) {
+    const tPost = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 5.4, 8), pillarMat);
+    tPost.position.set(tpx, 2.7, -19.2);
+    scene.add(tPost);
+  }
   const priceBoard = new THREE.Mesh(
-    new THREE.BoxGeometry(2.8, 1.6, 0.22),
+    new THREE.BoxGeometry(2.8, 1.8, 0.24),
     new THREE.MeshStandardMaterial({
       map: fuelPricePbr.map,
       bumpMap: fuelPricePbr.bumpMap,
@@ -1202,8 +1465,21 @@ export function buildGasStationScene(
       roughness: 0.55,
     }),
   );
-  priceBoard.position.set(-11.5, 3.8, -16.5);
-  scene.add(pricePost, priceBoard);
+  priceBoard.position.set(-12.5, 4.1, -19.2);
+  const totemTop = new THREE.Mesh(
+    new THREE.BoxGeometry(2.85, 0.65, 0.26),
+    new THREE.MeshBasicMaterial({ map: createSignTexture('GAS-N-GO', '#1e2738', '#ffb85c') }),
+  );
+  totemTop.position.set(-12.5, 5.4, -19.2);
+
+  const r9Post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.8, 8), pillarMat);
+  r9Post.position.set(12.5, 1.4, -19.4);
+  const r9Sign = new THREE.Mesh(
+    new THREE.BoxGeometry(1.1, 1.1, 0.06),
+    new THREE.MeshBasicMaterial({ map: createSignTexture('ROUTE 9', '#f2f4f7', '#14171c', 'HARLAN CO.') }),
+  );
+  r9Sign.position.set(12.5, 2.5, -19.4);
+  scene.add(priceBoard, totemTop, r9Post, r9Sign);
 
   const carSharedMats: CarSharedMats = {
     glassMat: createCarGlassMaterial(),
@@ -1262,18 +1538,17 @@ export function buildGasStationScene(
     return parkingCandidates.find((c) => !isSpotTaken(c)) ?? preferred;
   };
 
-  const findOpenPumpX = (slot: number): number => {
-    const pumpXs = [-2.2, 2.2];
-    const taken = new Set<number>();
+  const findOpenPumpSpot = (slot: number): PumpSpot => {
+    const taken = new Set<string>();
     for (let j = 0; j < carSlots.length; j++) {
       if (j === slot) continue;
       const other = carSlots[j]!;
       if (other.car && other.state === 'at_pump') {
         const lastWp = other.waypoints[other.waypoints.length - 1];
-        if (lastWp) taken.add(lastWp.x);
+        if (lastWp) taken.add(`${lastWp.x},${lastWp.z}`);
       }
     }
-    return pumpXs.find((px) => !taken.has(px)) ?? -2.2;
+    return pumpSpots.find((ps) => !taken.has(`${ps.x},${ps.z}`)) ?? pumpSpots[0]!;
   };
 
   const setCarDriverVisible = (slot: number, visible: boolean): void => {
@@ -1314,7 +1589,7 @@ export function buildGasStationScene(
     cs.car.doorPivot.rotation.y = 0;
 
     cs.x = -34 - slot * 8;
-    cs.z = -16.8;
+    cs.z = -19.2;
     cs.yaw = 0;
     cs.speed = 8.0;
     cs.car.group.position.set(cs.x, 0, cs.z);
@@ -1324,17 +1599,17 @@ export function buildGasStationScene(
     cs.isPumping = takesGas;
     cs.pumpTimer = takesGas ? 3.5 : 0;
     if (takesGas) {
-      const pumpX = findOpenPumpX(slot);
+      const pump = findOpenPumpSpot(slot);
       cs.waypoints = [
-        { x: -9.5, z: -16.8 },
-        { x: -6.5, z: -11.4 },
-        { x: pumpX, z: -11.4 },
+        { x: -8.8, z: -19.2 },
+        { x: -7.5, z: pump.z },
+        { x: pump.x, z: pump.z },
       ];
       cs.state = 'at_pump';
     } else {
       cs.waypoints = [
-        { x: -13.5, z: -16.8 },
-        { x: -12.5, z: -11.0 },
+        { x: -13.5, z: -19.2 },
+        { x: -12.5, z: -11.1 },
         { x: cs.spot.x - 1.8, z: -9.6 },
         { x: cs.spot.x, z: -9.6 },
       ];
@@ -1353,9 +1628,9 @@ export function buildGasStationScene(
     cs.car.targetDoorAngle = 0;
     cs.speed = 3.5;
     cs.waypoints = [
-      { x: Math.max(cs.x + 2.8, 6.4), z: -11.4 },
-      { x: 12.2, z: -16.8 },
-      { x: 36.0, z: -16.8 },
+      { x: Math.max(cs.x + 2.8, 6.8), z: -11.1 },
+      { x: 11.8, z: -19.2 },
+      { x: 36.0, z: -19.2 },
     ];
     cs.state = 'driving_out';
     cs.onLeft = onLeft;
@@ -1535,10 +1810,10 @@ export function buildGasStationScene(
             cs.pumpTimer -= dt;
           } else {
             // Route from pump bay to chosen free parking spot
-            if (cs.spot.x < cs.x - 0.5) {
+            if (cs.z < -13.0 || cs.spot.x < cs.x - 0.5) {
               cs.waypoints = [
-                { x: 6.2, z: -9.6 },
-                { x: 6.2, z: -7.6 },
+                { x: 6.8, z: cs.z },
+                { x: 6.8, z: -7.6 },
                 { x: cs.spot.x - 2.2, z: -7.6 },
                 { x: cs.spot.x, z: -9.6 },
               ];
@@ -1833,6 +2108,7 @@ export function buildGasStationScene(
     interactables,
     cctvCameras,
     carSpots,
+    pumpSpots,
     triggerDoorSwing,
     triggerBathroomDoorSwing,
     setCarDriverVisible,

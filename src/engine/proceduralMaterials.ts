@@ -780,3 +780,400 @@ export function createCarSeatFabricMaterial(): THREE.MeshStandardMaterial {
     bumpScale: 0.012,
   });
 }
+
+/**
+ * Weathered galvanized corrugated tin roof with rib shadows, zinc spangle, and rust streaks.
+ */
+export function createCorrugatedTinPbr(): PbrTextureSet {
+  const rand = mulberry32(197709);
+  const [alb, actx] = makeCanvas(512, 512);
+  const [bmp, bctx] = makeCanvas(512, 512);
+  const [rgh, rctx] = makeCanvas(512, 512);
+
+  const ribCount = 16;
+  const ribW = 512 / ribCount;
+  for (let x = 0; x < 512; x++) {
+    const phase = ((x % ribW) / ribW) * Math.PI * 2;
+    const wave = Math.sin(phase); // -1..1
+    const base = 114 + Math.round(wave * 24);
+    actx.fillStyle = `rgb(${base - 2},${base + 2},${base + 6})`;
+    actx.fillRect(x, 0, 1, 512);
+
+    const bv = 128 + Math.round(wave * 96);
+    bctx.fillStyle = `rgb(${bv},${bv},${bv})`;
+    bctx.fillRect(x, 0, 1, 512);
+
+    const rv = 110 + Math.round((1 - Math.abs(wave)) * 36);
+    rctx.fillStyle = `rgb(${rv},${rv},${rv})`;
+    rctx.fillRect(x, 0, 1, 512);
+  }
+
+  // Horizontal lap seam + fastener rivets
+  for (const seamY of [128, 384]) {
+    actx.fillStyle = 'rgba(28,24,20,0.55)';
+    actx.fillRect(0, seamY - 2, 512, 4);
+    bctx.fillStyle = '#383838';
+    bctx.fillRect(0, seamY - 2, 512, 4);
+    for (let i = 0; i < ribCount; i++) {
+      const rx = i * ribW + ribW * 0.25;
+      actx.fillStyle = '#4a3022';
+      actx.fillRect(rx - 2, seamY - 5, 4, 4);
+    }
+  }
+
+  // Galvanized spangle + oxidized rust streaks
+  for (let i = 0; i < 900; i++) {
+    const x = rand() * 512;
+    const y = rand() * 512;
+    actx.fillStyle = rand() > 0.5 ? 'rgba(185,194,202,0.12)' : 'rgba(65,70,76,0.14)';
+    actx.fillRect(x, y, 4 + rand() * 6, 3 + rand() * 5);
+  }
+  for (let i = 0; i < 42; i++) {
+    const rx = rand() * 512;
+    const ry = rand() * 440;
+    const rw = 3 + rand() * 9;
+    const rh = 18 + rand() * 68;
+    const grad = actx.createLinearGradient(rx, ry, rx, ry + rh);
+    grad.addColorStop(0, 'rgba(122,56,26,0.68)');
+    grad.addColorStop(1, 'rgba(92,42,20,0)');
+    actx.fillStyle = grad;
+    actx.fillRect(rx, ry, rw, rh);
+
+    rctx.fillStyle = 'rgba(232,232,232,0.72)';
+    rctx.fillRect(rx, ry, rw, rh * 0.75);
+  }
+
+  return {
+    map: toTex(alb, true, 4, 4),
+    bumpMap: toTex(bmp, false, 4, 4),
+    roughnessMap: toTex(rgh, false, 4, 4),
+  };
+}
+
+/**
+ * Weathered Appalachian cedar/clapboard wood siding for rural station exterior walls.
+ */
+export function createRuralWoodSidingPbr(): PbrTextureSet {
+  const rand = mulberry32(197710);
+  const [alb, actx] = makeCanvas(512, 512);
+  const [bmp, bctx] = makeCanvas(512, 512);
+  const [rgh, rctx] = makeCanvas(512, 512);
+
+  const plankH = 64;
+  for (let row = 0; row < 8; row++) {
+    const y = row * plankH;
+    const tone = Math.floor((rand() - 0.5) * 18);
+    const r = 98 + tone;
+    const g = 74 + Math.floor(tone * 0.8);
+    const b = 54 + Math.floor(tone * 0.6);
+
+    const grad = actx.createLinearGradient(0, y, 0, y + plankH);
+    grad.addColorStop(0, `rgb(${r - 12},${g - 10},${b - 8})`);
+    grad.addColorStop(0.2, `rgb(${r},${g},${b})`);
+    grad.addColorStop(0.92, `rgb(${r + 8},${g + 6},${b + 4})`);
+    grad.addColorStop(1, `rgb(${r - 24},${g - 20},${b - 16})`);
+    actx.fillStyle = grad;
+    actx.fillRect(0, y, 512, plankH);
+
+    // Clapboard bevel in bump map
+    const bGrad = bctx.createLinearGradient(0, y, 0, y + plankH);
+    bGrad.addColorStop(0, '#444444');
+    bGrad.addColorStop(0.1, '#a8a8a8');
+    bGrad.addColorStop(0.92, '#dcdcdc');
+    bGrad.addColorStop(1, '#262626');
+    bctx.fillStyle = bGrad;
+    bctx.fillRect(0, y, 512, plankH);
+
+    rctx.fillStyle = `rgb(${198 + Math.floor(rand() * 24)},${198 + Math.floor(rand() * 24)},${198 + Math.floor(rand() * 24)})`;
+    rctx.fillRect(0, y, 512, plankH);
+
+    // Horizontal wood grain streaks
+    for (let gLine = 0; gLine < 26; gLine++) {
+      const gy = y + 4 + rand() * (plankH - 8);
+      actx.fillStyle = rand() > 0.5 ? 'rgba(42,28,18,0.22)' : 'rgba(148,122,94,0.14)';
+      actx.fillRect(0, gy, 512, 1 + rand() * 1.5);
+      bctx.fillStyle = 'rgba(70,70,70,0.35)';
+      bctx.fillRect(0, gy, 512, 1);
+    }
+
+    // Occasional vertical board butt joint
+    const jointX = Math.floor(64 + rand() * 384);
+    actx.fillStyle = 'rgba(24,18,12,0.75)';
+    actx.fillRect(jointX, y, 3, plankH);
+    bctx.fillStyle = '#202020';
+    bctx.fillRect(jointX, y, 3, plankH);
+  }
+
+  return {
+    map: toTex(alb, true, 3, 2),
+    bumpMap: toTex(bmp, false, 3, 2),
+    roughnessMap: toTex(rgh, false, 3, 2),
+  };
+}
+
+/**
+ * Rural Route 9 gravel & damp red-clay dirt shoulder for roadside verges.
+ */
+export function createGravelShoulderPbr(): PbrTextureSet {
+  const rand = mulberry32(197711);
+  const [alb, actx] = makeCanvas(512, 512);
+  const [bmp, bctx] = makeCanvas(512, 512);
+  const [rgh, rctx] = makeCanvas(512, 512);
+
+  // Damp Appalachian clay/loam base
+  actx.fillStyle = '#4e3f34';
+  actx.fillRect(0, 0, 512, 512);
+  bctx.fillStyle = '#7c7c7c';
+  bctx.fillRect(0, 0, 512, 512);
+  rctx.fillStyle = '#d4d4d4';
+  rctx.fillRect(0, 0, 512, 512);
+
+  // Subtle damp mud patches (darker + glossier)
+  for (let i = 0; i < 7; i++) {
+    const mx = rand() * 512;
+    const my = rand() * 512;
+    const mr = 36 + rand() * 72;
+    const mGrad = actx.createRadialGradient(mx, my, 4, mx, my, mr);
+    mGrad.addColorStop(0, 'rgba(44,30,22,0.65)');
+    mGrad.addColorStop(1, 'rgba(44,30,22,0)');
+    actx.fillStyle = mGrad;
+    actx.beginPath();
+    actx.arc(mx, my, mr, 0, Math.PI * 2);
+    actx.fill();
+
+    const rGrad = rctx.createRadialGradient(mx, my, 4, mx, my, mr);
+    rGrad.addColorStop(0, '#525252');
+    rGrad.addColorStop(1, 'rgba(212,212,212,0)');
+    rctx.fillStyle = rGrad;
+    rctx.beginPath();
+    rctx.arc(mx, my, mr, 0, Math.PI * 2);
+    rctx.fill();
+  }
+
+  // Crushed limestone & river gravel pebbles
+  for (let i = 0; i < 2400; i++) {
+    const px = rand() * 512;
+    const py = rand() * 512;
+    const pr = 1.5 + rand() * 3.8;
+    const shade = 86 + Math.floor(rand() * 72);
+    const warm = Math.floor(rand() * 14);
+    actx.fillStyle = `rgb(${shade + warm},${shade + Math.floor(warm * 0.5)},${shade - 4})`;
+    actx.beginPath();
+    actx.ellipse(px, py, pr, pr * (0.65 + rand() * 0.4), rand() * Math.PI, 0, Math.PI * 2);
+    actx.fill();
+
+    const bv = 135 + Math.floor(rand() * 95);
+    bctx.fillStyle = `rgb(${bv},${bv},${bv})`;
+    bctx.beginPath();
+    bctx.arc(px, py, pr, 0, Math.PI * 2);
+    bctx.fill();
+  }
+
+  return {
+    map: toTex(alb, true, 6, 6),
+    bumpMap: toTex(bmp, false, 6, 6),
+    roughnessMap: toTex(rgh, false, 6, 6),
+  };
+}
+
+/**
+ * Weathered rural painted metal sign texture ("GAS-N-GO / BAIT & ICE" or custom).
+ */
+export function createRuralSignTexture(
+  title = 'GAS-N-GO',
+  subtitle = 'BAIT • ICE • PROPANE',
+): PbrTextureSet {
+  const rand = mulberry32(197712);
+  const [alb, actx] = makeCanvas(512, 256);
+  const [bmp, bctx] = makeCanvas(512, 256);
+  const [rgh, rctx] = makeCanvas(512, 256);
+
+  // Faded cream enamel backing
+  actx.fillStyle = '#ddd0b2';
+  actx.fillRect(0, 0, 512, 256);
+  bctx.fillStyle = '#9a9a9a';
+  bctx.fillRect(0, 0, 512, 256);
+  rctx.fillStyle = '#787878';
+  rctx.fillRect(0, 0, 512, 256);
+
+  // Vintage forest-green & barn-red border
+  actx.strokeStyle = '#1f4934';
+  actx.lineWidth = 12;
+  actx.strokeRect(10, 10, 492, 236);
+  actx.strokeStyle = '#9c2c24';
+  actx.lineWidth = 4;
+  actx.strokeRect(22, 22, 468, 212);
+
+  bctx.strokeStyle = '#cfcfcf';
+  bctx.lineWidth = 10;
+  bctx.strokeRect(10, 10, 492, 236);
+
+  // Bold retro lettering
+  actx.fillStyle = '#9c2c24';
+  actx.font = 'bold 58px Georgia, serif';
+  actx.textAlign = 'center';
+  actx.fillText(title, 256, 118);
+
+  actx.fillStyle = '#193829';
+  actx.font = 'bold 26px monospace';
+  actx.fillText(subtitle, 256, 184);
+
+  // Rust streaks, chipped paint & corner rivets
+  const rivets: readonly [number, number][] = [
+    [20, 20],
+    [492, 20],
+    [20, 236],
+    [492, 236],
+  ];
+  for (const [rx, ry] of rivets) {
+    actx.fillStyle = '#4a3222';
+    actx.beginPath();
+    actx.arc(rx, ry, 5, 0, Math.PI * 2);
+    actx.fill();
+  }
+  for (let i = 0; i < 160; i++) {
+    const x = rand() * 512;
+    const y = rand() * 256;
+    const isEdge = x < 34 || x > 478 || y < 30 || y > 226;
+    if (isEdge || rand() > 0.72) {
+      actx.fillStyle = 'rgba(104,48,22,0.45)';
+      actx.fillRect(x, y, 3 + rand() * 8, 2 + rand() * 12);
+      rctx.fillStyle = '#dcdcdc';
+      rctx.fillRect(x, y, 6, 8);
+    }
+  }
+
+  return {
+    map: toTex(alb, true, 1, 1, false),
+    bumpMap: toTex(bmp, false, 1, 1, false),
+    roughnessMap: toTex(rgh, false, 1, 1, false),
+  };
+}
+
+/**
+ * Stocked rural convenience-store shelf product-facade texture (sodas, snacks, oil, bait).
+ */
+export function createShelfProductsPbr(): PbrTextureSet {
+  const rand = mulberry32(197713);
+  const [alb, actx] = makeCanvas(512, 512);
+  const [bmp, bctx] = makeCanvas(512, 512);
+  const [rgh, rctx] = makeCanvas(512, 512);
+
+  // Dark shelf interior backing
+  actx.fillStyle = '#181a1e';
+  actx.fillRect(0, 0, 512, 512);
+  bctx.fillStyle = '#303030';
+  bctx.fillRect(0, 0, 512, 512);
+  rctx.fillStyle = '#b4b4b4';
+  rctx.fillRect(0, 0, 512, 512);
+
+  const palette = ['#b8322a', '#265c8f', '#d49b27', '#2f6b43', '#c85b28', '#d9d2c2'];
+  const shelfH = 128;
+  for (let row = 0; row < 4; row++) {
+    const sy = row * shelfH;
+    let x = 10;
+    while (x < 492) {
+      const pw = 18 + Math.floor(rand() * 22);
+      const ph = 54 + Math.floor(rand() * 38);
+      const py = sy + shelfH - 16 - ph;
+      const col = palette[Math.floor(rand() * palette.length)] ?? '#b8322a';
+
+      actx.fillStyle = col;
+      actx.fillRect(x, py, pw, ph);
+      // Product label band
+      actx.fillStyle = '#efe8d8';
+      actx.fillRect(x + 2, py + Math.floor(ph * 0.28), Math.max(4, pw - 4), Math.floor(ph * 0.24));
+      actx.fillStyle = 'rgba(0,0,0,0.28)';
+      actx.fillRect(x, py + ph - 4, pw, 4);
+
+      bctx.fillStyle = '#c8c8c8';
+      bctx.fillRect(x, py, pw, ph);
+      // Glossy cans/bottles vs matte snack bags
+      rctx.fillStyle = rand() > 0.45 ? '#545454' : '#9c9c9c';
+      rctx.fillRect(x, py, pw, ph);
+
+      x += pw + 4 + Math.floor(rand() * 6);
+    }
+
+    // Metal shelf lip & price tags
+    actx.fillStyle = '#737880';
+    actx.fillRect(0, sy + shelfH - 16, 512, 16);
+    bctx.fillStyle = '#eaeaea';
+    bctx.fillRect(0, sy + shelfH - 16, 512, 16);
+    rctx.fillStyle = '#686868';
+    rctx.fillRect(0, sy + shelfH - 16, 512, 16);
+
+    for (let tx = 16; tx < 490; tx += 64) {
+      actx.fillStyle = '#efe6c8';
+      actx.fillRect(tx, sy + shelfH - 13, 28, 10);
+    }
+  }
+
+  return {
+    map: toTex(alb, true, 1, 1),
+    bumpMap: toTex(bmp, false, 1, 1),
+    roughnessMap: toTex(rgh, false, 1, 1),
+  };
+}
+
+/**
+ * Character clothing PBR set for rural shoppers (flannel plaid, faded denim, or work jacket).
+ */
+export function createClothingFabricPbr(
+  variant: 'flannel' | 'denim' | 'work_jacket' = 'flannel',
+): PbrTextureSet {
+  const rand = mulberry32(variant === 'flannel' ? 197714 : variant === 'denim' ? 197715 : 197716);
+  const [alb, actx] = makeCanvas(256, 256);
+  const [bmp, bctx] = makeCanvas(256, 256);
+  const [rgh, rctx] = makeCanvas(256, 256);
+
+  if (variant === 'flannel') {
+    actx.fillStyle = '#7a2220';
+    actx.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 256; i += 32) {
+      actx.fillStyle = 'rgba(22,26,30,0.68)';
+      actx.fillRect(i, 0, 12, 256);
+      actx.fillRect(0, i, 256, 12);
+      actx.fillStyle = 'rgba(218,198,162,0.32)';
+      actx.fillRect(i + 16, 0, 3, 256);
+      actx.fillRect(0, i + 16, 256, 3);
+    }
+  } else if (variant === 'denim') {
+    actx.fillStyle = '#2d4460';
+    actx.fillRect(0, 0, 256, 256);
+    for (let y = 0; y < 256; y += 2) {
+      for (let x = 0; x < 256; x += 2) {
+        if ((x + y) % 6 === 0) {
+          actx.fillStyle = 'rgba(130,158,188,0.22)';
+          actx.fillRect(x, y, 2, 2);
+        }
+      }
+    }
+  } else {
+    actx.fillStyle = '#7b5b3a';
+    actx.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 650; i++) {
+      actx.fillStyle = rand() > 0.5 ? 'rgba(48,34,20,0.16)' : 'rgba(155,124,88,0.14)';
+      actx.fillRect(rand() * 256, rand() * 256, 3, 2);
+    }
+  }
+
+  // Woven twill bump + matte fabric roughness
+  bctx.fillStyle = '#808080';
+  bctx.fillRect(0, 0, 256, 256);
+  rctx.fillStyle = variant === 'work_jacket' ? '#d0d0d0' : '#dcdcdc';
+  rctx.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 256; y += 2) {
+    for (let x = 0; x < 256; x += 2) {
+      const twill = (x + y * 2) % 8 === 0 ? 162 : (x + y) % 4 === 0 ? 138 : 104;
+      bctx.fillStyle = `rgb(${twill},${twill},${twill})`;
+      bctx.fillRect(x, y, 2, 2);
+    }
+  }
+
+  return {
+    map: toTex(alb, true, 2, 2),
+    bumpMap: toTex(bmp, false, 4, 4),
+    roughnessMap: toTex(rgh, false, 2, 2),
+  };
+}

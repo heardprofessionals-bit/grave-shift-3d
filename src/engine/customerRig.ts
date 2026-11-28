@@ -21,6 +21,232 @@ function getSharedFabricBump(): THREE.CanvasTexture {
   return sharedFabricBump;
 }
 
+interface WaypointGoal {
+  x: number;
+  z: number;
+  pauseSec?: number;
+  isGrab?: boolean;
+  stareYaw?: number;
+}
+
+/**
+ * Lightweight 2D occupancy grid + A* pathfinder for zero-stuck NPC routing
+ * across the parking lot, front porch, store aisles, and customer bathroom.
+ */
+class NavGrid {
+  private readonly minX = -15.5;
+  private readonly minZ = -15.5;
+  private readonly cellSize = 0.5;
+  private readonly cols = 62;
+  private readonly rows = 55;
+  private readonly blocked: Uint8Array;
+
+  constructor(fps: FpsController) {
+    this.blocked = new Uint8Array(this.cols * this.rows);
+    const obstacles = fps.getObstacles();
+    const pad = 0.3;
+
+    for (let r = 0; r < this.rows; r++) {
+      const wz = this.minZ + (r + 0.5) * this.cellSize;
+      for (let c = 0; c < this.cols; c++) {
+        const wx = this.minX + (c + 0.5) * this.cellSize;
+
+        // Carve front door and bathroom doorway openings so 0.5m cells stay passable
+        const inFrontDoor = Math.abs(wx) <= 0.5 && wz >= -6.4 && wz <= -5.6;
+        const inBathDoor = wx >= 3.05 && wx <= 3.95 && wz >= 6.05 && wz <= 6.95;
+        if (inFrontDoor || inBathDoor) continue;
+
+        // Strict employee-only behind-the-counter exclusion
+        if (wx >= -2.95 - pad && wx <= 2.95 + pad && wz >= 1.8 - pad && wz <= 6.7 + pad) {
+          this.blocked[r * this.cols + c] = 1;
+          continue;
+        }
+
+        for (let i = 0; i < obstacles.length; i++) {
+          const b = obstacles[i]!;
+          if (wx >= b.minX - pad && wx <= b.maxX + pad && wz >= b.minZ - pad && wz <= b.maxZ + pad) {
+            this.blocked[r * this.cols + c] = 1;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  private toCol(x: number): number {
+    return Math.max(0, Math.min(this.cols - 1, Math.floor((x - this.minX) / this.cellSize)));
+  }
+
+  private toRow(z: number): number {
+    return Math.max(0, Math.min(this.rows - 1, Math.floor((z - this.minZ) / this.cellSize)));
+  }
+
+  private isWalkable(c: number, r: number): boolean {
+    if (c < 0 || c >= this.cols || r < 0 || r >= this.rows) return false;
+    return this.blocked[r * this.cols + c] === 0;
+  }
+
+  private nearestWalkable(sc: number, sr: number): { c: number; r: number } {
+    if (this.isWalkable(sc, sr)) return { c: sc, r: sr };
+    for (let rad = 1; rad <= 8; rad++) {
+      for (let dr = -rad; dr <= rad; dr++) {
+        for (let dc = -rad; dc <= rad; dc++) {
+          if (Math.abs(dc) !== rad && Math.abs(dr) !== rad) continue;
+          const nc = sc + dc;
+          const nr = sr + dr;
+          if (this.isWalkable(nc, nr)) return { c: nc, r: nr };
+        }
+      }
+    }
+    return { c: sc, r: sr };
+  }
+
+  private hasLineOfSight(c0: number, r0: number, c1: number, r1: number): boolean {
+    const steps = Math.max(Math.abs(c1 - c0), Math.abs(r1 - r0)) * 2;
+    if (steps === 0) return true;
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const cc = Math.round(c0 + (c1 - c0) * t);
+      const rr = Math.round(r0 + (r1 - r0) * t);
+      if (!this.isWalkable(cc, rr)) return false;
+    }
+    return true;
+  }
+
+  findPath(sx: number, sz: number, gx: number, gz: number): { x: number; z: number }[] {
+    const start = this.nearestWalkable(this.toCol(sx), this.toRow(sz));
+    const goal = this.nearestWalkable(this.toCol(gx), this.toRow(gz));
+    const total = this.cols * this.rows;
+    const startIdx = start.r * this.cols + start.c;
+    const goalIdx = goal.r * this.cols + goal.c;
+
+    if (startIdx === goalIdx) return [{ x: gx, z: gz }];
+
+    const gScore = new Float32Array(total).fill(1e9);
+    const parent = new Int32Array(total).fill(-1);
+    const closed = new Uint8Array(total);
+    const open: number[] = [startIdx];
+    gScore[startIdx] = 0;
+
+    const dirs = [
+      [1, 0, 1],
+      [-1, 0, 1],
+      [0, 1, 1],
+      [0, -1, 1],
+      [1, 1, 1.414],
+      [1, -1, 1.414],
+      [-1, 1, 1.414],
+      [-1, -1, 1.414],
+    ];
+
+    let found = false;
+    while (open.length > 0) {
+      let bestPos = 0;
+      let bestF = 1e9;
+      for (let i = 0; i < open.length; i++) {
+        const idx = open[i]!;
+        const c = idx % this.cols;
+        const r = Math.floor(idx / this.cols);
+        const f = gScore[idx]! + Math.hypot(goal.c - c, goal.r - r);
+        if (f < bestF) {
+          bestF = f;
+          bestPos = i;
+        }
+      }
+
+      const curr = open[bestPos]!;
+      open[bestPos] = open[open.length - 1]!;
+      open.pop();
+
+      if (curr === goalIdx) {
+        found = true;
+        break;
+      }
+      if (closed[curr]) continue;
+      closed[curr] = 1;
+
+      const cc = curr % this.cols;
+      const cr = Math.floor(curr / this.cols);
+
+      for (let d = 0; d < dirs.length; d++) {
+        const [dc, dr, cost] = dirs[d]!;
+        const nc = cc + dc!;
+        const nr = cr + dr!;
+        if (!this.isWalkable(nc, nr)) continue;
+        // Prevent diagonal corner clipping
+        if (dc !== 0 && dr !== 0 && (!this.isWalkable(cc + dc!, cr) || !this.isWalkable(cc, cr + dr!))) {
+          continue;
+        }
+        const nIdx = nr * this.cols + nc;
+        if (closed[nIdx]) continue;
+        const tentG = gScore[curr]! + cost!;
+        if (tentG < gScore[nIdx]!) {
+          gScore[nIdx] = tentG;
+          parent[nIdx] = curr;
+          open.push(nIdx);
+        }
+      }
+    }
+
+    if (!found) return [{ x: gx, z: gz }];
+
+    const rawCells: { c: number; r: number }[] = [];
+    let cur = goalIdx;
+    while (cur !== -1) {
+      rawCells.push({ c: cur % this.cols, r: Math.floor(cur / this.cols) });
+      if (cur === startIdx) break;
+      cur = parent[cur]!;
+    }
+    rawCells.reverse();
+
+    // Smooth path with greedy line-of-sight pruning
+    const smoothed: { x: number; z: number }[] = [];
+    let anchor = 0;
+    while (anchor < rawCells.length - 1) {
+      let next = rawCells.length - 1;
+      while (next > anchor + 1) {
+        if (this.hasLineOfSight(rawCells[anchor]!.c, rawCells[anchor]!.r, rawCells[next]!.c, rawCells[next]!.r)) {
+          break;
+        }
+        next--;
+      }
+      if (next < rawCells.length - 1) {
+        smoothed.push({
+          x: this.minX + (rawCells[next]!.c + 0.5) * this.cellSize,
+          z: this.minZ + (rawCells[next]!.r + 0.5) * this.cellSize,
+        });
+      }
+      anchor = next;
+    }
+    smoothed.push({ x: gx, z: gz });
+    return smoothed;
+  }
+}
+
+const navGridCache = new WeakMap<FpsController, NavGrid>();
+function getNavGrid(fps: FpsController): NavGrid {
+  let grid = navGridCache.get(fps);
+  if (!grid) {
+    grid = new NavGrid(fps);
+    navGridCache.set(fps, grid);
+  }
+  return grid;
+}
+
+function createTaperedLimbGeo(rTop: number, rMid: number, rBot: number, len: number): THREE.LatheGeometry {
+  const half = len * 0.5;
+  const pts = [
+    new THREE.Vector2(0.002, -half - rBot * 0.45),
+    new THREE.Vector2(rBot * 0.85, -half - rBot * 0.15),
+    new THREE.Vector2(rBot, -half + len * 0.08),
+    new THREE.Vector2(rMid, 0),
+    new THREE.Vector2(rTop, half - len * 0.08),
+    new THREE.Vector2(rTop * 0.85, half + rTop * 0.15),
+    new THREE.Vector2(0.002, half + rTop * 0.45),
+  ];
+  return new THREE.LatheGeometry(pts, 12);
+}
+
 export class CustomerRig {
   readonly group = new THREE.Group();
   readonly shadowMesh: THREE.Mesh;
@@ -38,6 +264,11 @@ export class CustomerRig {
   private readonly bodyMat: THREE.MeshStandardMaterial;
   private readonly trouserMat: THREE.MeshStandardMaterial;
   private readonly headMat: THREE.MeshStandardMaterial;
+  private readonly vestMat: THREE.MeshStandardMaterial;
+  private readonly vestMesh: THREE.Mesh;
+  private readonly collarGroup = new THREE.Group();
+  private readonly sleeveCuffL: THREE.Mesh;
+  private readonly sleeveCuffR: THREE.Mesh;
   private readonly cashMesh: THREE.Mesh;
   private readonly carriedItemMesh: THREE.Mesh;
   private readonly counterItemMesh: THREE.Mesh;
@@ -62,7 +293,10 @@ export class CustomerRig {
   phase: CustomerPhase = 'idle_none';
   carSpot = { x: -4.2, z: -9.6 };
 
-  private waypoints: { x: number; z: number; pauseSec?: number; isGrab?: boolean; stareYaw?: number }[] = [];
+  private goals: WaypointGoal[] = [];
+  private goalIndex = 0;
+  private pathNeedsRebuild = false;
+  private waypoints: WaypointGoal[] = [];
   private wpIndex = 0;
   private pauseTimer = 0;
   private grabTimer = 0;
@@ -144,14 +378,38 @@ export class CustomerRig {
     const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.19, 0.055, 16), beltMat);
     belt.scale.set(1.12, 1, 0.7);
     belt.position.y = 0.03;
-    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.055, 0.025), buckleMat);
-    buckle.position.set(0, 0.03, 0.135);
+    const buckle = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.018, 10), buckleMat);
+    buckle.rotation.x = Math.PI / 2;
+    buckle.position.set(0, 0.03, 0.138);
     this.torsoGroup.add(belt, buckle);
 
-    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.025, 8, 16), this.bodyMat);
+    this.vestMat = new THREE.MeshStandardMaterial({
+      color: '#2c3540',
+      roughness: 0.82,
+      bumpMap: fabricBump,
+      bumpScale: 0.015,
+    });
+    const vestGeo = new THREE.LatheGeometry(torsoPoints.slice(1, 6), 18, Math.PI * 0.14, Math.PI * 1.72);
+    vestGeo.scale(1.17, 1.0, 0.72);
+    this.vestMesh = new THREE.Mesh(vestGeo, this.vestMat);
+    this.vestMesh.castShadow = true;
+    this.torsoGroup.add(this.vestMesh);
+
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.024, 8, 16), this.bodyMat);
     collar.rotation.x = Math.PI / 2;
     collar.position.set(0, 0.49, 0.01);
     this.torsoGroup.add(collar);
+
+    const flapGeo = new THREE.ConeGeometry(0.055, 0.11, 6);
+    const flapL = new THREE.Mesh(flapGeo, this.bodyMat);
+    flapL.scale.set(1, 1, 0.32);
+    flapL.position.set(-0.075, 0.45, 0.085);
+    flapL.rotation.set(0.55, 0, -0.55);
+    const flapR = flapL.clone();
+    flapR.position.x = 0.075;
+    flapR.rotation.z = 0.55;
+    this.collarGroup.add(flapL, flapR);
+    this.torsoGroup.add(this.collarGroup);
 
     const lapelGeo = new THREE.BoxGeometry(0.065, 0.22, 0.025);
     const lapelMat = new THREE.MeshStandardMaterial({ color: '#262b34', roughness: 0.65 });
@@ -183,17 +441,22 @@ export class CustomerRig {
     cranium.castShadow = true;
     this.headGroup.add(cranium);
 
-    const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.1, 0.14), this.headMat);
-    jaw.position.set(0, 0.115, 0.03);
+    const jaw = new THREE.Mesh(new THREE.SphereGeometry(0.09, 14, 10), this.headMat);
+    jaw.scale.set(0.9, 0.85, 0.94);
+    jaw.position.set(0, 0.115, 0.025);
     this.headGroup.add(jaw);
 
-    const nose = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.065, 0.05), this.headMat);
-    nose.position.set(0, 0.18, 0.135);
-    nose.rotation.x = -0.18;
-    this.headGroup.add(nose);
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.062, 10), this.headMat);
+    nose.position.set(0, 0.182, 0.132);
+    nose.rotation.x = 0.38;
+    const noseTip = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 8), this.headMat);
+    noseTip.position.set(0, 0.158, 0.146);
+    this.headGroup.add(nose, noseTip);
 
-    const brow = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.025, 0.03), this.headMat);
-    brow.position.set(0, 0.225, 0.12);
+    const brow = new THREE.Mesh(new THREE.TorusGeometry(0.082, 0.013, 6, 12, Math.PI * 0.62), this.headMat);
+    brow.rotation.x = Math.PI / 2;
+    brow.rotation.z = -Math.PI * 0.31;
+    brow.position.set(0, 0.228, 0.065);
     this.headGroup.add(brow);
 
     const earGeo = new THREE.SphereGeometry(0.03, 8, 8);
@@ -233,6 +496,11 @@ export class CustomerRig {
     this.glassesGroup.add(gL, gR, bridge);
     this.headGroup.add(this.glassesGroup);
 
+    const thighGeo = createTaperedLimbGeo(0.088, 0.076, 0.064, 0.32);
+    const shinGeo = createTaperedLimbGeo(0.065, 0.058, 0.044, 0.32);
+    const bootShaftGeo = new THREE.CylinderGeometry(0.052, 0.056, 0.08, 12);
+    const bootToeGeo = new THREE.SphereGeometry(0.058, 12, 10);
+
     const buildLeg = (
       hipPivot: THREE.Group,
       kneePivot: THREE.Group,
@@ -241,23 +509,27 @@ export class CustomerRig {
     ): void => {
       hipPivot.position.set(sideX, -0.06, 0);
       hipPivot.add(new THREE.Mesh(new THREE.SphereGeometry(0.082, 10, 8), this.trouserMat));
-      const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.28, 6, 10), this.trouserMat);
+      const thigh = new THREE.Mesh(thighGeo, this.trouserMat);
       thigh.position.y = -0.19;
       thigh.castShadow = true;
       hipPivot.add(thigh);
 
       kneePivot.position.set(0, -0.38, 0);
       kneePivot.add(new THREE.Mesh(new THREE.SphereGeometry(0.066, 10, 8), this.trouserMat));
-      const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.28, 6, 10), this.trouserMat);
+      const shin = new THREE.Mesh(shinGeo, this.trouserMat);
       shin.position.y = -0.19;
       shin.castShadow = true;
       kneePivot.add(shin);
 
       anklePivot.position.set(0, -0.35, 0);
-      const boot = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.09, 0.21), bootMat);
-      boot.position.set(0, -0.02, 0.045);
-      boot.castShadow = true;
-      anklePivot.add(boot);
+      const bootShaft = new THREE.Mesh(bootShaftGeo, bootMat);
+      bootShaft.position.set(0, -0.005, 0);
+      const bootToe = new THREE.Mesh(bootToeGeo, bootMat);
+      bootToe.scale.set(0.95, 0.72, 1.85);
+      bootToe.position.set(0, -0.032, 0.052);
+      bootShaft.castShadow = true;
+      bootToe.castShadow = true;
+      anklePivot.add(bootShaft, bootToe);
       kneePivot.add(anklePivot);
       hipPivot.add(kneePivot);
       this.pelvisGroup.add(hipPivot);
@@ -277,29 +549,42 @@ export class CustomerRig {
     );
     this.carriedItemMesh.visible = false;
 
+    const upperArmGeo = createTaperedLimbGeo(0.062, 0.054, 0.048, 0.25);
+    const forearmGeo = createTaperedLimbGeo(0.049, 0.043, 0.034, 0.23);
+    const cuffGeo = new THREE.TorusGeometry(0.048, 0.012, 6, 12);
+    this.sleeveCuffL = new THREE.Mesh(cuffGeo, this.bodyMat);
+    this.sleeveCuffR = new THREE.Mesh(cuffGeo, this.bodyMat);
+
     const buildArm = (
       shoulderPivot: THREE.Group,
       elbowPivot: THREE.Group,
       sideX: number,
       withHandDetails: boolean,
+      cuffMesh: THREE.Mesh,
     ): void => {
       shoulderPivot.position.set(sideX, 0.42, 0);
       shoulderPivot.add(new THREE.Mesh(new THREE.SphereGeometry(0.072, 10, 8), this.bodyMat));
-      const upperArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.056, 0.22, 6, 10), this.bodyMat);
+      const upperArm = new THREE.Mesh(upperArmGeo, this.bodyMat);
       upperArm.position.y = -0.15;
       upperArm.castShadow = true;
       shoulderPivot.add(upperArm);
 
       elbowPivot.position.set(0, -0.3, 0);
       elbowPivot.add(new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), this.bodyMat));
-      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.046, 0.2, 6, 10), this.bodyMat);
+      const forearm = new THREE.Mesh(forearmGeo, this.headMat);
       forearm.position.y = -0.14;
       forearm.castShadow = true;
       elbowPivot.add(forearm);
 
+      cuffMesh.rotation.x = Math.PI / 2;
+      cuffMesh.position.y = -0.09;
+      elbowPivot.add(cuffMesh);
+
       const handGroup = new THREE.Group();
       handGroup.position.set(0, -0.28, 0.02);
-      handGroup.add(new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.032, 0.085), this.headMat));
+      const palm = new THREE.Mesh(new THREE.SphereGeometry(0.042, 10, 8), this.headMat);
+      palm.scale.set(0.95, 0.48, 1.05);
+      handGroup.add(palm);
 
       const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.036, 4, 6), this.headMat);
       thumb.rotation.x = Math.PI / 2;
@@ -324,8 +609,8 @@ export class CustomerRig {
       shoulderPivot.add(elbowPivot);
       this.torsoGroup.add(shoulderPivot);
     };
-    buildArm(this.shoulderL, this.elbowL, -0.28, false);
-    buildArm(this.shoulderR, this.elbowR, 0.28, true);
+    buildArm(this.shoulderL, this.elbowL, -0.28, false, this.sleeveCuffL);
+    buildArm(this.shoulderR, this.elbowR, 0.28, true, this.sleeveCuffR);
 
     this.cashMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(0.15, 0.075),
@@ -444,6 +729,12 @@ export class CustomerRig {
     this.headMat.color.set(profile.skinColor);
     this.glassesGroup.visible = profile.hasGlasses;
     this.lapelGroup.visible = profile.coat === 'suit' || profile.coat === 'trench';
+    const hasVest = profile.coat === 'flannel' || profile.coat === 'jacket';
+    this.vestMesh.visible = hasVest;
+    this.collarGroup.visible = profile.coat === 'flannel' || profile.coat === 'jacket';
+    this.sleeveCuffL.visible = hasVest;
+    this.sleeveCuffR.visible = hasVest;
+    this.vestMat.color.set(profile.coat === 'flannel' ? '#2c3540' : '#4a3a2c');
 
     while (this.hatGroup.children.length > 0) {
       this.hatGroup.remove(this.hatGroup.children[0]!);
@@ -533,65 +824,44 @@ export class CustomerRig {
     this.bodyYaw = 0;
     this.group.rotation.y = 0;
 
-    const wps: { x: number; z: number; pauseSec?: number; isGrab?: boolean; stareYaw?: number }[] = [];
+    const goals: WaypointGoal[] = [];
     const isMonster = this.activeProfile?.isMonster ?? false;
 
     // Monsters sometimes linger outside by the pumps staring through the glass
     if (isMonster && Math.random() < 0.55) {
-      wps.push({ x: -1.8, z: -7.5, pauseSec: 2.2, stareYaw: 0 });
+      goals.push({ x: -1.8, z: -7.5, pauseSec: 2.2, stareYaw: 0 });
     }
 
-    // Enter front door via front interior hub
-    wps.push({ x: 0, z: -6.8 });
-    wps.push({ x: 0, z: -4.0 });
+    // Enter front door
+    goals.push({ x: 0, z: -4.0 });
 
-    // Optional bathroom visit (routed through clear right-side corridor)
+    // Optional bathroom visit (routed by 2D NavGrid through doorway)
     if (slotIndex % 2 === 1 || Math.random() < 0.45) {
-      wps.push({ x: 5.6, z: -4.0 });
-      wps.push({ x: 5.6, z: 1.2 });
-      wps.push({ x: 3.4, z: 1.2 });
-      wps.push({ x: 3.4, z: 5.2 });
-      wps.push({ x: 3.4, z: 7.4 });
-      wps.push({ x: 2.2, z: 9.2, pauseSec: 2.6 }); // Linger in bathroom
-      wps.push({ x: 3.4, z: 7.4 });
-      wps.push({ x: 3.4, z: 5.2 });
-      wps.push({ x: 3.4, z: 1.2 });
-      wps.push({ x: 0, z: 1.2 });
-      wps.push({ x: 0, z: -4.0 });
+      goals.push({ x: 2.2, z: 9.2, pauseSec: 2.6 });
     }
 
-    // Spooky wall/storage-door stare for monsters (routed via right corridor)
+    // Spooky storage-door stare for monsters
     if (isMonster && Math.random() < 0.65) {
-      wps.push({ x: 5.6, z: -4.0 });
-      wps.push({ x: 5.6, z: 1.2 });
-      wps.push({ x: 5.9, z: 5.4, pauseSec: 2.2, stareYaw: 0 });
-      wps.push({ x: 5.6, z: 1.2 });
-      wps.push({ x: 0, z: 1.2 });
-      wps.push({ x: 0, z: -4.0 });
+      goals.push({ x: 5.9, z: 5.4, pauseSec: 2.2, stareYaw: 0 });
     }
 
-    // Browse a shelf, cooler, or coffee station & grab item via clear aisle hubs
+    // Browse multiple rural station stations (cooler, shelves, coffee, roller grill)
     if (slotIndex % 3 === 0) {
-      wps.push({ x: -2.5, z: -4.0 });
-      wps.push({ x: -2.8, z: -1.2, pauseSec: 1.4 });
-      wps.push({ x: -3.2, z: -1.2, isGrab: true });
+      goals.push({ x: -5.5, z: 4.3, pauseSec: 1.3 }); // Coffee station
+      goals.push({ x: -3.2, z: -1.2, pauseSec: 1.4, isGrab: true }); // Center-left shelf
     } else if (slotIndex % 3 === 1) {
-      wps.push({ x: 5.6, z: -4.0 });
-      wps.push({ x: 5.6, z: -0.8 });
-      wps.push({ x: 6.0, z: -0.8, pauseSec: 1.4 });
-      wps.push({ x: 6.2, z: -0.8, isGrab: true });
+      goals.push({ x: 1.55, z: 1.35, pauseSec: 1.2 }); // Roller grill
+      goals.push({ x: 6.2, z: -0.8, pauseSec: 1.4, isGrab: true }); // Drink cooler
     } else {
-      wps.push({ x: -5.6, z: -4.0 });
-      wps.push({ x: -5.6, z: 0.4, pauseSec: 1.2 });
-      wps.push({ x: -5.2, z: 4.4, pauseSec: 1.5 });
-      wps.push({ x: -5.6, z: 1.2 });
-      wps.push({ x: -2.5, z: 1.2 });
-      wps.push({ x: -2.8, z: -1.2 });
-      wps.push({ x: -3.2, z: -1.2, isGrab: true });
+      goals.push({ x: 6.2, z: -2.4, pauseSec: 1.2 }); // Cooler
+      goals.push({ x: -3.2, z: -1.2, pauseSec: 1.3, isGrab: true }); // Shelf grab
     }
 
-    this.waypoints = wps;
+    this.goals = goals;
+    this.goalIndex = 0;
+    this.waypoints = [];
     this.wpIndex = 0;
+    this.pathNeedsRebuild = true;
     this.stuckTimer = 0;
   }
 
@@ -650,8 +920,11 @@ export class CustomerRig {
 
     if (this.phase === 'at_counter' || this.phase === 'walking_to_counter') {
       this.phase = 'walking_to_counter';
-      this.waypoints = [{ x: this.counterX, z: targetZ }];
+      this.goals = [{ x: this.counterX, z: targetZ }];
+      this.goalIndex = 0;
+      this.waypoints = [];
       this.wpIndex = 0;
+      this.pathNeedsRebuild = true;
     }
   }
 
@@ -662,30 +935,24 @@ export class CustomerRig {
     this.counterItemMesh.visible = false;
     this.cashMesh.visible = false;
     this.carriedItemMesh.visible = true;
-    const wps: { x: number; z: number }[] = [];
-    if (this.group.position.z > 6.7) {
-      wps.push({ x: 3.4, z: 7.4 }, { x: 3.4, z: 5.2 }, { x: 3.4, z: 1.2 });
-    } else if (this.group.position.x > 4.5) {
-      wps.push({ x: 5.6, z: 1.2 });
-    } else if (this.group.position.x < -4.5) {
-      wps.push({ x: -5.6, z: 1.2 });
-    }
-    if (this.group.position.z > -1.0) {
-      wps.push({ x: 0, z: 1.2 });
-    }
-    wps.push(
-      { x: 0, z: -4.2 },
-      { x: 0, z: -6.8 },
-      { x: this.carSpot.x, z: this.carSpot.z + 1.3 },
-    );
-    this.waypoints = wps;
+    this.goals = [{ x: this.carSpot.x, z: this.carSpot.z + 1.3 }];
+    this.goalIndex = 0;
+    this.waypoints = [];
     this.wpIndex = 0;
+    this.pathNeedsRebuild = true;
     this.stuckTimer = 0;
   }
 
   private advanceWaypoint(): void {
     this.wpIndex++;
     if (this.wpIndex >= this.waypoints.length) {
+      this.goalIndex++;
+      if (this.goalIndex < this.goals.length) {
+        this.waypoints = [];
+        this.wpIndex = 0;
+        this.pathNeedsRebuild = true;
+        return;
+      }
       if (this.phase === 'wandering') {
         this.phase = 'grabbing_item';
         this.grabTimer = 0;
@@ -748,6 +1015,18 @@ export class CustomerRig {
       this.phase === 'walking_to_counter' ||
       this.phase === 'leaving_to_car'
     ) {
+      if (this.pathNeedsRebuild && this.goalIndex < this.goals.length) {
+        this.pathNeedsRebuild = false;
+        const g = this.goals[this.goalIndex]!;
+        const path = getNavGrid(fps).findPath(this.group.position.x, this.group.position.z, g.x, g.z);
+        this.waypoints = path.map((pt, idx) =>
+          idx === path.length - 1
+            ? { x: pt.x, z: pt.z, pauseSec: g.pauseSec, isGrab: g.isGrab, stareYaw: g.stareYaw }
+            : { x: pt.x, z: pt.z },
+        );
+        this.wpIndex = 0;
+      }
+
       if (this.pauseTimer > 0) {
         this.pauseTimer -= dt;
       } else {
@@ -880,12 +1159,11 @@ export class CustomerRig {
       if (this.grabTimer >= 1.15) {
         this.phase = 'walking_to_counter';
         const lineZ = Math.min(1.65, 1.55 - this.queueOffsetZ);
-        const hubX = this.group.position.x > 4.5 ? 5.6 : this.group.position.x < -4.5 ? -5.6 : (this.group.position.x > 0 ? 2.2 : -2.2);
-        this.waypoints = [
-          { x: hubX, z: 1.2 },
-          { x: this.counterX, z: lineZ },
-        ];
+        this.goals = [{ x: this.counterX, z: lineZ }];
+        this.goalIndex = 0;
+        this.waypoints = [];
         this.wpIndex = 0;
+        this.pathNeedsRebuild = true;
         this.stuckTimer = 0;
       }
     } else if (this.phase === 'at_counter') {
@@ -905,11 +1183,14 @@ export class CustomerRig {
       if (this.queueIndex === 0 && this.patienceTimer < -9 && !this.displayCheckDone) {
         this.displayCheckDone = true;
         this.phase = 'walking_to_counter';
-        this.waypoints = [
+        this.goals = [
           { x: 1.55, z: 1.35, pauseSec: 2.0, stareYaw: 0 },
           { x: this.counterX, z: 1.55 },
         ];
+        this.goalIndex = 0;
+        this.waypoints = [];
         this.wpIndex = 0;
+        this.pathNeedsRebuild = true;
         return;
       }
 
@@ -931,6 +1212,7 @@ export class CustomerRig {
       const breath = Math.sin(elapsed * breathSpeed);
       const sway = Math.sin(elapsed * (isNervous ? 1.45 : 0.85)) * (isNervous ? 0.038 : 0.018);
       this.pelvisGroup.position.y = 0.86 + breath * 0.006;
+      this.pelvisGroup.position.x = Math.sin(elapsed * 0.7 + this.queueIndex) * 0.018;
       this.torsoGroup.scale.set(1 + breath * 0.012, 1, 1 + breath * 0.014);
       this.torsoGroup.rotation.y += (sway - this.torsoGroup.rotation.y) * damp;
       this.torsoGroup.rotation.z += (sway * 0.5 - this.torsoGroup.rotation.z) * damp;
@@ -979,6 +1261,7 @@ export class CustomerRig {
       this.elbowL.rotation.x += (-0.28 - this.elbowL.rotation.x) * damp;
       this.elbowR.rotation.x +=
         ((this.carriedItemMesh.visible ? -0.75 : -0.28) - this.elbowR.rotation.x) * damp;
+      this.pelvisGroup.position.x = 0;
       this.pelvisGroup.position.y = 0.86 + Math.abs(Math.cos(walkPhase)) * 0.032;
       this.torsoGroup.rotation.y = Math.sin(walkPhase) * 0.045;
     } else if (this.phase !== 'grabbing_item') {
@@ -1009,8 +1292,22 @@ export class CustomerRig {
       const dx = playerPos.x - this.group.position.x;
       const dz = playerPos.z - this.group.position.z;
       const dy = playerPos.y - 1.65;
-      targetYaw = Math.max(-0.55, Math.min(0.55, Math.atan2(dx, Math.max(0.5, dz))));
-      targetPitch = Math.max(-0.25, Math.min(0.25, -dy * 0.2));
+      if (this.queueIndex > 0 && Math.hypot(dx, dz) > 2.8) {
+        // Queued shoppers glance around naturally while waiting
+        targetYaw = Math.sin(elapsed * 0.65 + this.queueIndex * 1.7) * 0.42;
+        targetPitch = Math.sin(elapsed * 0.4) * 0.08;
+      } else {
+        targetYaw = Math.max(-0.55, Math.min(0.55, Math.atan2(dx, Math.max(0.5, dz))));
+        targetPitch = Math.max(-0.25, Math.min(0.25, -dy * 0.2));
+      }
+    } else if (this.phase === 'wandering') {
+      const pDist = Math.hypot(playerPos.x - this.group.position.x, playerPos.z - this.group.position.z);
+      if (pDist < 2.6) {
+        const dx = playerPos.x - this.group.position.x;
+        const dz = playerPos.z - this.group.position.z;
+        const relYaw = Math.atan2(dx, dz) - this.bodyYaw;
+        targetYaw = Math.max(-0.6, Math.min(0.6, Math.atan2(Math.sin(relYaw), Math.cos(relYaw))));
+      }
     }
     const headRate = this.headSnapTimer > 0 ? 28 : 6;
     this.headYaw += (targetYaw - this.headYaw) * Math.min(1, dt * headRate);
