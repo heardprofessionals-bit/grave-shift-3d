@@ -77,6 +77,14 @@
           <span>Touch Controls (Mobile UI)</span>
           <input id="opt-touch" type="checkbox" />
         </label>
+        <label class="setting-row">
+          <span>Audio Mute (Radio / Rain / Hum)</span>
+          <input id="opt-mute" type="checkbox" />
+        </label>
+        <label class="setting-row">
+          <span>Audio Volume</span>
+          <input id="opt-vol" type="range" min="0" max="1" step="0.05" value="0.65" />
+        </label>
         <div class="settings-btns">
           <button id="btn-settings-resume" class="btn-primary" type="button">RESUME / BACK</button>
           <button id="btn-settings-quit" class="btn-secondary hidden" type="button">CLOCK OUT TO TITLE</button>
@@ -152,6 +160,23 @@
         <button id="log-close" type="button">CLOSE</button>
       </div>
       <div id="log-content" class="log-content"></div>
+    </div>
+
+    <!-- Live CCTV Monitor Modal -->
+    <div id="cctv-modal" class="modal-card cctv-card hidden">
+      <div class="modal-header">
+        <span>ROUTE 9 CCTV SYSTEM</span>
+        <button id="cctv-close" type="button">[ESC / E] CLOSE</button>
+      </div>
+      <div class="cctv-screen-wrap">
+        <canvas id="cctv-canvas" width="320" height="240"></canvas>
+      </div>
+      <div class="cctv-btns">
+        <button class="cctv-cam-btn active" data-cam="0" type="button">CAM 1: PUMPS</button>
+        <button class="cctv-cam-btn" data-cam="1" type="button">CAM 2: DOOR</button>
+        <button class="cctv-cam-btn" data-cam="2" type="button">CAM 3: COUNTER</button>
+        <button class="cctv-cam-btn" data-cam="3" type="button">CAM 4: ALLEY</button>
+      </div>
     </div>
 
     <!-- Shift End / Fail / Victory Modal -->
