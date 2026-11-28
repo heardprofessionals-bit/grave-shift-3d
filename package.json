@@ -1,0 +1,25 @@
+{
+  "name": "grave-shift-3d",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Grave Shift 3D — 1977 Route 9 Gas-N-Go night-shift horror game (Three.js + Vite + TypeScript).",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/three": "^0.187.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.2.0"
+  }
+}

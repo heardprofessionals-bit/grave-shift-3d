@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GRAVE SHIFT 3D — Route 9 Gas-N-Go (1977)</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app"></div>
+
+    <!-- VHS/CRT Overlay (toggleable in Settings) -->
+    <div id="crt-overlay" class="crt-active">
+      <div class="crt-scanlines"></div>
+      <div class="crt-vignette"></div>
+    </div>
+
+    <!-- VHS Loading Card -->
+    <div id="vhs-loader" class="screen-overlay">
+      <div class="vhs-card">
+        <div class="vhs-rec">● REC 0:00:00 SP</div>
+        <div id="vhs-status" class="vhs-status">THREADING TAPE…</div>
+        <div class="vhs-bar-track"><div id="vhs-bar-fill" class="vhs-bar-fill"></div></div>
+        <div class="vhs-sub">KXRN-TV / HARLAN COUNTY ARCHIVE · OCT 1977</div>
+      </div>
+    </div>
+
+    <!-- Title Screen -->
+    <div id="title-screen" class="screen-overlay hidden">
+      <div class="title-box">
+        <div class="title-badge">ROUTE 9 GAS-N-GO · HARLAN COUNTY, KY · 1977</div>
+        <h1>GRAVE SHIFT 3D</h1>
+        <p class="title-sub">10:00 PM – 6:00 AM · $2.30 / HR · SURVIVE ALL FIVE NIGHTS</p>
+        <div class="title-actions">
+          <button id="btn-clock-in" class="btn-primary" type="button">CLOCK IN (NIGHT 1)</button>
+          <button id="btn-continue" class="btn-secondary" type="button" disabled>CONTINUE</button>
+          <button id="btn-howto" class="btn-secondary" type="button">HOW TO PLAY</button>
+          <button id="btn-settings" class="btn-secondary" type="button">SETTINGS</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- How To Play (1977 Paper Memo) -->
+    <div id="howto-screen" class="screen-overlay hidden">
+      <div class="paper-memo">
+        <div class="memo-header">MEMORANDUM — ROUTE 9 GAS-N-GO</div>
+        <div class="memo-meta">TO: NIGHT CLERK &nbsp;|&nbsp; FROM: MGR. HENDERSON &nbsp;|&nbsp; DATE: OCT 27, 1977</div>
+        <hr />
+        <ul>
+          <li><strong>MOVE &amp; LOOK:</strong> <code>WASD</code> to walk, <code>Mouse</code> to look, <code>E</code> or <code>Click</code> to inspect.</li>
+          <li><strong>CHECK TELLS:</strong> Watch the overhead <em>shoplift dome mirror</em>, floor shadows, wet footprints, cold breath, and fingers on the counter cash.</li>
+          <li><strong>CCTV MONITORS:</strong> Some visitors look normal in person but glitch or show a second figure on the counter CRT monitors.</li>
+          <li><strong>INTERROGATE:</strong> Click the customer or press <code>E</code> to ask questions. Watch for wrong years or rehearsed answers—but don't mistake tired truckers or drunks for mimics!</li>
+          <li><strong>DECIDE:</strong> Hold <strong>F</strong> (Serve), <strong>X</strong> (Refuse), or use the <strong>Wall Phone</strong> to <strong>Call Sheriff</strong>.</li>
+          <li><strong>NIGHTS 3–5:</strong> Every inspection or question costs <strong>15 minutes</strong>. Watch for power outages and <em>The Gentleman</em> on Halloween.</li>
+        </ul>
+        <button id="btn-howto-close" class="btn-primary" type="button">RETURN</button>
+      </div>
+    </div>
+
+    <!-- Settings / Pause Screen -->
+    <div id="settings-screen" class="screen-overlay hidden">
+      <div class="vhs-card">
+        <h2 id="settings-heading">SETTINGS</h2>
+        <label class="setting-row">
+          <span>VHS / CRT Scanlines &amp; Vignette</span>
+          <input id="opt-crt" type="checkbox" checked />
+        </label>
+        <label class="setting-row">
+          <span>Mouse Sensitivity</span>
+          <input id="opt-sens" type="range" min="0.4" max="2.2" step="0.1" value="1.0" />
+        </label>
+        <div class="settings-btns">
+          <button id="btn-settings-resume" class="btn-primary" type="button">RESUME / BACK</button>
+          <button id="btn-settings-quit" class="btn-secondary hidden" type="button">CLOCK OUT TO TITLE</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- In-Game HUD -->
+    <div id="hud" class="hidden">
+      <div class="hud-top-left">
+        <div class="hud-rec">● REC &nbsp;<span id="hud-night">NIGHT 1 · THU OCT 27</span></div>
+        <div id="hud-clock" class="hud-clock">10:00 PM</div>
+        <div id="hud-pay" class="hud-sub">$0.00 · SHERIFF CALLS: 3</div>
+      </div>
+
+      <div class="hud-top-right">
+        <div class="meter-row"><span>SAN</span><div class="meter-bar"><div id="bar-san" class="meter-fill san"></div></div><span id="val-san">100</span></div>
+        <div class="meter-row"><span>REP</span><div class="meter-bar"><div id="bar-rep" class="meter-fill rep"></div></div><span id="val-rep">75</span></div>
+        <div class="meter-row"><span>LAW</span><div class="meter-bar"><div id="bar-law" class="meter-fill law"></div></div><span id="val-law">80</span></div>
+      </div>
+
+      <div id="hud-radio-banner" class="hud-radio hidden"></div>
+      <div id="crosshair"></div>
+      <div id="hud-prompt" class="hud-prompt hidden"></div>
+
+      <!-- Hold Action Bar (Serve / Refuse / Call Sheriff) -->
+      <div id="hold-actions" class="hold-actions hidden">
+        <div class="hold-chip"><span class="key">HOLD F</span> Serve <div class="hold-bar"><div id="hold-serve-fill"></div></div></div>
+        <div class="hold-chip"><span class="key">HOLD X</span> Refuse <div class="hold-bar"><div id="hold-refuse-fill"></div></div></div>
+        <div class="hold-chip"><span class="key">PHONE / C</span> Call Sheriff <div class="hold-bar"><div id="hold-sheriff-fill"></div></div></div>
+      </div>
+
+      <div class="hud-bottom-hint">
+        <code>WASD</code> Walk · <code>E / Click</code> Interact · <code>Tab</code> Logbook · <code>P / Esc</code> Settings
+      </div>
+    </div>
+
+    <!-- Interrogation / Inspection Modal -->
+    <div id="dialogue-modal" class="modal-card hidden">
+      <div class="modal-header">
+        <span id="dlg-speaker">VISITOR</span>
+        <button id="dlg-close" type="button">[ESC / E] CLOSE</button>
+      </div>
+      <div id="dlg-text" class="dlg-text"></div>
+      <div id="dlg-options" class="dlg-options"></div>
+    </div>
+
+    <!-- Logbook Modal -->
+    <div id="logbook-modal" class="modal-card hidden">
+      <div class="modal-header">
+        <span>SHIFT LOGBOOK (TAB)</span>
+        <button id="log-close" type="button">CLOSE</button>
+      </div>
+      <div id="log-content" class="log-content"></div>
+    </div>
+
+    <!-- Shift End / Fail / Victory Modal -->
+    <div id="result-screen" class="screen-overlay hidden">
+      <div class="vhs-card">
+        <h2 id="res-title">SHIFT COMPLETE</h2>
+        <p id="res-body"></p>
+        <div id="res-stats" class="res-stats"></div>
+        <div class="settings-btns">
+          <button id="res-primary" class="btn-primary" type="button">NEXT NIGHT</button>
+          <button id="res-secondary" class="btn-secondary" type="button">TITLE SCREEN</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
