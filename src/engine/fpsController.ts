@@ -13,6 +13,11 @@ export class FpsController {
   yaw = 0; // 0 faces -Z (toward customer & storefront)
   pitch = 0;
   sensitivity = 1.0;
+  isMoving = false;
+
+  private readonly baseEyeHeight = 1.65;
+  private walkBobPhase = 0;
+  private walkBobOffset = 0;
 
   private readonly walkSpeed = 3.4;
   private readonly playerRadius = 0.35;
@@ -25,7 +30,7 @@ export class FpsController {
   private readonly centerNDC = new THREE.Vector2(0, 0);
 
   constructor(aspect: number) {
-    this.camera = new THREE.PerspectiveCamera(68, aspect, 0.08, 120);
+    this.camera = new THREE.PerspectiveCamera(68, aspect, 0.08, 130);
     this.camera.rotation.order = 'YXZ';
     this.syncCamera();
   }
@@ -35,9 +40,12 @@ export class FpsController {
   }
 
   resetPosition(): void {
-    this.position.set(0, 1.65, 2.1);
+    this.position.set(0, this.baseEyeHeight, 2.1);
     this.yaw = 0;
     this.pitch = -0.05;
+    this.walkBobPhase = 0;
+    this.walkBobOffset = 0;
+    this.isMoving = false;
     this.syncCamera();
   }
 
@@ -59,7 +67,9 @@ export class FpsController {
     const fwd = Math.max(-1, Math.min(1, keyFwd + joyY));
     const strafe = Math.max(-1, Math.min(1, keyStrafe + joyX));
 
-    if (Math.abs(fwd) > 0.01 || Math.abs(strafe) > 0.01) {
+    this.isMoving = Math.abs(fwd) > 0.05 || Math.abs(strafe) > 0.05;
+
+    if (this.isMoving) {
       this.forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)).normalize();
       this.right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).normalize();
 
@@ -102,8 +112,16 @@ export class FpsController {
 
       this.position.x = nx;
       this.position.z = nz;
+
+      // Subtle first-person walk head-bob
+      this.walkBobPhase += dt * 9.5;
+      const targetBob = Math.sin(this.walkBobPhase) * 0.028;
+      this.walkBobOffset += (targetBob - this.walkBobOffset) * Math.min(1, dt * 14);
+    } else {
+      this.walkBobOffset += (0 - this.walkBobOffset) * Math.min(1, dt * 10);
     }
 
+    this.position.y = this.baseEyeHeight + this.walkBobOffset;
     this.syncCamera();
   }
 

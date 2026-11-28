@@ -28,16 +28,21 @@ export class CustomerRig {
   private readonly hipR = new THREE.Group();
   private readonly kneeL = new THREE.Group();
   private readonly kneeR = new THREE.Group();
+  private readonly ankleL = new THREE.Group();
+  private readonly ankleR = new THREE.Group();
   private readonly shoulderL = new THREE.Group();
   private readonly shoulderR = new THREE.Group();
   private readonly elbowL = new THREE.Group();
   private readonly elbowR = new THREE.Group();
   private readonly lapelGroup = new THREE.Group();
+  private readonly camShadowFigure: THREE.Group;
 
   private activeProfile: CustomerProfile | null = null;
   private approachT = 1;
   private reachT = 0;
   private blinkTimer = 0;
+  private headYaw = 0;
+  private headPitch = 0;
 
   constructor(scene: THREE.Scene) {
     this.group.userData.interactId = 'customer';
@@ -172,7 +177,12 @@ export class CustomerRig {
     this.headGroup.add(this.glassesGroup);
 
     // Articulated Legs
-    const buildLeg = (hipPivot: THREE.Group, kneePivot: THREE.Group, sideX: number): void => {
+    const buildLeg = (
+      hipPivot: THREE.Group,
+      kneePivot: THREE.Group,
+      anklePivot: THREE.Group,
+      sideX: number,
+    ): void => {
       hipPivot.position.set(sideX, -0.06, 0);
       const hipBall = new THREE.Mesh(new THREE.SphereGeometry(0.082, 10, 8), this.trouserMat);
       hipPivot.add(hipBall);
@@ -191,17 +201,19 @@ export class CustomerRig {
       shin.castShadow = true;
       kneePivot.add(shin);
 
+      anklePivot.position.set(0, -0.35, 0);
       const boot = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.09, 0.21), bootMat);
-      boot.position.set(0, -0.37, 0.045);
+      boot.position.set(0, -0.02, 0.045);
       boot.castShadow = true;
-      kneePivot.add(boot);
+      anklePivot.add(boot);
+      kneePivot.add(anklePivot);
 
       hipPivot.add(kneePivot);
       this.pelvisGroup.add(hipPivot);
     };
 
-    buildLeg(this.hipL, this.kneeL, -0.12);
-    buildLeg(this.hipR, this.kneeR, 0.12);
+    buildLeg(this.hipL, this.kneeL, this.ankleL, -0.12);
+    buildLeg(this.hipR, this.kneeR, this.ankleR, 0.12);
 
     // Articulated Arms
     const buildArm = (
@@ -315,6 +327,19 @@ export class CustomerRig {
     }
     scene.add(this.footprintsGroup);
 
+    // Camera-only second shadow figure (layer 1: invisible to player eye, visible on live CCTV!)
+    this.camShadowFigure = new THREE.Group();
+    const shadowMat = new THREE.MeshBasicMaterial({ color: '#050709' });
+    const sTorso = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 1.35, 6, 10), shadowMat);
+    sTorso.position.set(0.35, 1.18, -0.55);
+    sTorso.layers.set(1);
+    const sHead = new THREE.Mesh(new THREE.SphereGeometry(0.17, 10, 10), shadowMat);
+    sHead.position.set(0.35, 2.08, -0.55);
+    sHead.layers.set(1);
+    this.camShadowFigure.add(sTorso, sHead);
+    this.camShadowFigure.visible = false;
+    this.group.add(this.camShadowFigure);
+
     this.group.position.set(0, 0, -0.35);
     scene.add(this.group);
     this.setCustomer(null);
@@ -402,6 +427,7 @@ export class CustomerRig {
     this.breathGroup.visible = hasTell('cold_breath');
     this.extraFingerMesh.visible = hasTell('extra_fingers');
     this.shadowMesh.visible = !hasTell('wrong_shadow');
+    this.camShadowFigure.visible = hasTell('cam_silhouette_shift');
 
     const eyeMat = this.eyeLeft.material as THREE.MeshBasicMaterial;
     if (hasTell('no_blink')) {
@@ -418,52 +444,74 @@ export class CustomerRig {
     cashMat.color.set(hasTell('wrong_currency') ? '#9e4c4c' : '#708c69');
   }
 
-  update(dt: number, elapsed: number): void {
+  update(dt: number, elapsed: number, playerPos?: THREE.Vector3): void {
     if (!this.activeProfile || !this.group.visible) return;
 
+    const damp = 1 - Math.exp(-9 * dt);
+
     if (this.approachT < 1) {
-      this.approachT = Math.min(1, this.approachT + dt * 0.75);
+      this.approachT = Math.min(1, this.approachT + dt * 0.72);
       const ease = 1 - Math.pow(1 - this.approachT, 2);
       this.group.position.z = -3.8 + ease * 3.45;
 
-      // Articulated walk cycle
-      const walkPhase = elapsed * 7.5;
-      const swing = Math.sin(walkPhase) * 0.48;
-      this.hipL.rotation.x = swing;
-      this.hipR.rotation.x = -swing;
-      this.kneeL.rotation.x = Math.max(0, -swing * 0.75);
-      this.kneeR.rotation.x = Math.max(0, swing * 0.75);
-      this.shoulderL.rotation.x = -swing * 0.6;
-      this.shoulderR.rotation.x = swing * 0.6;
-      this.elbowL.rotation.x = -0.25;
-      this.elbowR.rotation.x = -0.25;
-      this.pelvisGroup.position.y = 0.86 + Math.abs(Math.cos(walkPhase)) * 0.035;
-      this.torsoGroup.rotation.y = Math.sin(walkPhase) * 0.05;
+      // Smooth damped walk cycle with knee & ankle articulation
+      const walkPhase = elapsed * 7.2;
+      const swing = Math.sin(walkPhase) * 0.45;
+      this.hipL.rotation.x += (swing - this.hipL.rotation.x) * damp;
+      this.hipR.rotation.x += (-swing - this.hipR.rotation.x) * damp;
+      this.kneeL.rotation.x += (Math.max(0, -swing * 0.8) - this.kneeL.rotation.x) * damp;
+      this.kneeR.rotation.x += (Math.max(0, swing * 0.8) - this.kneeR.rotation.x) * damp;
+      this.ankleL.rotation.x += (-swing * 0.25 - this.ankleL.rotation.x) * damp;
+      this.ankleR.rotation.x += (swing * 0.25 - this.ankleR.rotation.x) * damp;
+
+      this.shoulderL.rotation.x += (-swing * 0.55 - this.shoulderL.rotation.x) * damp;
+      this.shoulderR.rotation.x += (swing * 0.55 - this.shoulderR.rotation.x) * damp;
+      this.elbowL.rotation.x += (-0.28 - this.elbowL.rotation.x) * damp;
+      this.elbowR.rotation.x += (-0.28 - this.elbowR.rotation.x) * damp;
+      this.pelvisGroup.position.y = 0.86 + Math.abs(Math.cos(walkPhase)) * 0.032;
+      this.torsoGroup.rotation.y = Math.sin(walkPhase) * 0.045;
+      this.torsoGroup.rotation.z = Math.cos(walkPhase) * 0.015;
     } else {
-      // Idle breathing + smooth counter reach
-      this.reachT = Math.min(1, this.reachT + dt * 2.4);
+      // Idle breathing, weight shift & smooth counter reach
+      this.reachT = Math.min(1, this.reachT + dt * 2.1);
       const rEase = 1 - Math.pow(1 - this.reachT, 2);
       this.cashMesh.visible = this.reachT > 0.65;
 
-      const breath = Math.sin(elapsed * 2.1);
+      const breath = Math.sin(elapsed * 2.0);
+      const sway = Math.sin(elapsed * 0.85) * 0.018;
       this.pelvisGroup.position.y = 0.86 + breath * 0.006;
-      this.torsoGroup.scale.set(1 + breath * 0.012, 1, 1 + breath * 0.015);
-      this.torsoGroup.rotation.y = 0;
+      this.torsoGroup.scale.set(1 + breath * 0.012, 1, 1 + breath * 0.014);
+      this.torsoGroup.rotation.y += (sway - this.torsoGroup.rotation.y) * damp;
+      this.torsoGroup.rotation.z += (sway * 0.5 - this.torsoGroup.rotation.z) * damp;
 
-      // Relax legs
-      this.hipL.rotation.x *= 0.85;
-      this.hipR.rotation.x *= 0.85;
-      this.kneeL.rotation.x *= 0.85;
-      this.kneeR.rotation.x *= 0.85;
+      // Damped settle to standing stance
+      this.hipL.rotation.x += (0 - this.hipL.rotation.x) * damp;
+      this.hipR.rotation.x += (0 - this.hipR.rotation.x) * damp;
+      this.kneeL.rotation.x += (0 - this.kneeL.rotation.x) * damp;
+      this.kneeR.rotation.x += (0 - this.kneeR.rotation.x) * damp;
+      this.ankleL.rotation.x += (0 - this.ankleL.rotation.x) * damp;
+      this.ankleR.rotation.x += (0 - this.ankleR.rotation.x) * damp;
 
-      // Left arm rests at side; right arm reaches onto counter with cash
-      this.shoulderL.rotation.x = -0.06 + breath * 0.02;
-      this.elbowL.rotation.x = -0.18;
-      this.shoulderR.rotation.x = -1.08 * rEase;
-      this.elbowR.rotation.x = -0.35 * rEase;
-      this.headGroup.rotation.x = 0.04 * breath;
-      this.headGroup.rotation.y = Math.sin(elapsed * 0.7) * 0.06;
+      this.shoulderL.rotation.x += (-0.06 + breath * 0.02 - this.shoulderL.rotation.x) * damp;
+      this.elbowL.rotation.x += (-0.18 - this.elbowL.rotation.x) * damp;
+      this.shoulderR.rotation.x += (-1.08 * rEase - this.shoulderR.rotation.x) * damp;
+      this.elbowR.rotation.x += (-0.35 * rEase - this.elbowR.rotation.x) * damp;
     }
+
+    // Smooth head tracking toward the player
+    let targetYaw = 0;
+    let targetPitch = 0;
+    if (playerPos) {
+      const dx = playerPos.x - this.group.position.x;
+      const dz = playerPos.z - this.group.position.z;
+      const dy = playerPos.y - 1.65;
+      targetYaw = Math.max(-0.55, Math.min(0.55, Math.atan2(dx, Math.max(0.5, dz))));
+      targetPitch = Math.max(-0.25, Math.min(0.25, -dy * 0.2));
+    }
+    this.headYaw += (targetYaw - this.headYaw) * Math.min(1, dt * 6);
+    this.headPitch += (targetPitch - this.headPitch) * Math.min(1, dt * 6);
+    this.headGroup.rotation.y = this.headYaw;
+    this.headGroup.rotation.x = this.headPitch;
 
     if (this.breathGroup.visible) {
       for (let i = 0; i < this.breathParticles.length; i++) {
