@@ -2,7 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
     <title>GRAVE SHIFT 3D — Route 9 Gas-N-Go (1977)</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
@@ -70,6 +73,10 @@
           <span>Mouse Sensitivity</span>
           <input id="opt-sens" type="range" min="0.4" max="2.2" step="0.1" value="1.0" />
         </label>
+        <label class="setting-row">
+          <span>Touch Controls (Mobile UI)</span>
+          <input id="opt-touch" type="checkbox" />
+        </label>
         <div class="settings-btns">
           <button id="btn-settings-resume" class="btn-primary" type="button">RESUME / BACK</button>
           <button id="btn-settings-quit" class="btn-secondary hidden" type="button">CLOCK OUT TO TITLE</button>
@@ -97,9 +104,30 @@
 
       <!-- Hold Action Bar (Serve / Refuse / Call Sheriff) -->
       <div id="hold-actions" class="hold-actions hidden">
-        <div class="hold-chip"><span class="key">HOLD F</span> Serve <div class="hold-bar"><div id="hold-serve-fill"></div></div></div>
-        <div class="hold-chip"><span class="key">HOLD X</span> Refuse <div class="hold-bar"><div id="hold-refuse-fill"></div></div></div>
-        <div class="hold-chip"><span class="key">PHONE / C</span> Call Sheriff <div class="hold-bar"><div id="hold-sheriff-fill"></div></div></div>
+        <button id="btn-hold-serve" class="hold-chip" type="button">
+          <span class="key">HOLD F</span> Serve <div class="hold-bar"><div id="hold-serve-fill"></div></div>
+        </button>
+        <button id="btn-hold-refuse" class="hold-chip" type="button">
+          <span class="key">HOLD X</span> Refuse <div class="hold-bar"><div id="hold-refuse-fill"></div></div>
+        </button>
+        <button id="btn-hold-sheriff" class="hold-chip" type="button">
+          <span class="key">PHONE / C</span> Call Sheriff <div class="hold-bar"><div id="hold-sheriff-fill"></div></div>
+        </button>
+      </div>
+
+      <!-- Mobile / Touch Controls -->
+      <div id="mobile-controls" class="hidden">
+        <div id="joy-zone" class="joy-zone">
+          <div id="joy-base" class="joy-base">
+            <div id="joy-knob" class="joy-knob"></div>
+          </div>
+        </div>
+        <div id="look-zone" class="look-zone"></div>
+        <button id="btn-mobile-use" class="mobile-use-btn hidden" type="button">USE</button>
+        <div class="mobile-top-btns">
+          <button id="btn-mobile-log" class="mobile-mini-btn" type="button">LOG</button>
+          <button id="btn-mobile-pause" class="mobile-mini-btn" type="button">MENU</button>
+        </div>
       </div>
 
       <div class="hud-bottom-hint">
