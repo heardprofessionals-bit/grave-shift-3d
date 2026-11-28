@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Soundscape } from './engine/audio.js';
 import { CustomerRig } from './engine/customerRig.js';
 import { FpsController } from './engine/fpsController.js';
-import { buildGasStationScene } from './engine/gasStation.js';
+import { buildGasStationScene, type CarVariant } from './engine/gasStation.js';
 import { createEngineRenderer } from './engine/renderer.js';
 import {
   formatClock,
@@ -127,6 +127,40 @@ function bootstrap(): void {
   let currentTargetId: string | null = null;
   let activeCctvCam = 0;
   let cctvModalThrottle = 0;
+  let customerReadyAtCounter = false;
+  let pendingOutcome: {
+    shiftFailed: boolean;
+    failReason?: string;
+    shiftWon: boolean;
+  } | null = null;
+
+  const carVariants: CarVariant[] = ['sedan', 'suv', 'pickup', 'ev'];
+  const carColors = ['#3b495e', '#61342c', '#2d4739', '#4c4f57', '#6b5b3e'];
+
+  const spawnCurrentCustomerCar = (index: number): void => {
+    if (!session) return;
+    customerReadyAtCounter = false;
+    customerRig.setCustomer(session.currentCustomer);
+    if (session.currentCustomer) {
+      gasStation.startCarDriveIn(
+        carVariants[index % carVariants.length]!,
+        carColors[index % carColors.length]!,
+      );
+    }
+    syncHud();
+  };
+
+  customerRig.onDoorCross = () => {
+    gasStation.triggerDoorSwing();
+    soundscape.playDoorChime();
+  };
+  customerRig.onArrivedAtCounter = () => {
+    customerReadyAtCounter = true;
+    syncHud();
+  };
+  customerRig.onEnteredCarToLeave = () => {
+    gasStation.startCarDriveOut();
+  };
 
   const syncTouchVisibility = (): void => {
     mobileControls.classList.toggle('hidden', !touchEnabled || screen !== 'playing');
@@ -183,16 +217,15 @@ function bootstrap(): void {
     valSan.textContent = String(session.san);
     valRep.textContent = String(session.rep);
     valLaw.textContent = String(session.law);
-    holdActions.classList.toggle('hidden', !session.currentCustomer);
+    holdActions.classList.toggle('hidden', !session.currentCustomer || !customerReadyAtCounter);
   };
 
   const startNight = (night: NightNumber): void => {
     soundscape.unlock();
     session = new GraveShiftSession(night);
+    pendingOutcome = null;
     fps.resetPosition();
-    customerRig.setCustomer(session.currentCustomer);
-    gasStation.triggerDoorSwing();
-    soundscape.playDoorChime();
+    spawnCurrentCustomerCar(session.customerIndex);
     holdServe = 0;
     holdRefuse = 0;
     holdSheriff = 0;
@@ -327,39 +360,52 @@ function bootstrap(): void {
     const res = session.resolveCustomer(action);
     showRadioBanner(res.outcomeText, 5.5);
 
-    if (res.shiftFailed) {
-      resTitle.textContent = 'SHIFT TERMINATED';
-      resBody.textContent = res.failReason ?? 'You did not survive the shift.';
-      resStats.innerHTML = `Night ${session.night} · Clock: ${formatClock(session.clockMin)}<br>SAN ${session.san} · REP ${session.rep} · LAW ${session.law}`;
-      resPrimary.textContent = `RETRY NIGHT ${session.night}`;
-      resPrimary.onclick = () => startNight(session!.night);
-      setScreen('result');
-      return;
+    if (res.shiftFailed || res.shiftWon) {
+      pendingOutcome = {
+        shiftFailed: res.shiftFailed,
+        failReason: res.failReason,
+        shiftWon: res.shiftWon,
+      };
     }
 
-    if (res.shiftWon) {
-      const nextNight = Math.min(5, session.night + 1) as NightNumber;
-      writeSave({
-        unlockedNight: Math.max(saveState.unlockedNight, nextNight) as NightNumber,
-        totalPay: Math.round((saveState.totalPay + session.pay) * 100) / 100,
-      });
-
-      const isFinal = session.night === 5;
-      resTitle.textContent = isFinal ? 'ALL 5 NIGHTS SURVIVED' : `NIGHT ${session.night} COMPLETE`;
-      resBody.textContent = isFinal
-        ? '6:00 AM. Sunlight breaks over Route 9. You survived Halloween at the Gas-N-Go.'
-        : `6:00 AM. You survived until dawn and earned $${session.pay.toFixed(2)}.`;
-      resStats.innerHTML = `Shift Pay: $${session.pay.toFixed(2)}<br>SAN ${session.san} · REP ${session.rep} · LAW ${session.law}`;
-      resPrimary.textContent = isFinal ? 'PLAY AGAIN (NIGHT 1)' : `CLOCK IN: NIGHT ${nextNight}`;
-      resPrimary.onclick = () => startNight(isFinal ? 1 : nextNight);
-      setScreen('result');
-      return;
-    }
-
-    customerRig.setCustomer(session.currentCustomer);
-    gasStation.triggerDoorSwing();
-    soundscape.playDoorChime();
+    customerReadyAtCounter = false;
+    customerRig.startLeaving(gasStation.carParkingSpot.x, gasStation.carParkingSpot.z);
     syncHud();
+  };
+
+  const finishPendingOrNextCustomer = (): void => {
+    if (!session) return;
+    if (pendingOutcome) {
+      const out = pendingOutcome;
+      pendingOutcome = null;
+      if (out.shiftFailed) {
+        resTitle.textContent = 'SHIFT TERMINATED';
+        resBody.textContent = out.failReason ?? 'You did not survive the shift.';
+        resStats.innerHTML = `Night ${session.night} · Clock: ${formatClock(session.clockMin)}<br>SAN ${session.san} · REP ${session.rep} · LAW ${session.law}`;
+        resPrimary.textContent = `RETRY NIGHT ${session.night}`;
+        resPrimary.onclick = () => startNight(session!.night);
+        setScreen('result');
+        return;
+      }
+      if (out.shiftWon) {
+        const nextNight = Math.min(5, session.night + 1) as NightNumber;
+        writeSave({
+          unlockedNight: Math.max(saveState.unlockedNight, nextNight) as NightNumber,
+          totalPay: Math.round((saveState.totalPay + session.pay) * 100) / 100,
+        });
+        const isFinal = session.night === 5;
+        resTitle.textContent = isFinal ? 'ALL 5 NIGHTS SURVIVED' : `NIGHT ${session.night} COMPLETE`;
+        resBody.textContent = isFinal
+          ? '6:00 AM. Sunlight breaks over Route 9. You survived Halloween at the Gas-N-Go.'
+          : `6:00 AM. You survived until dawn and earned $${session.pay.toFixed(2)}.`;
+        resStats.innerHTML = `Shift Pay: $${session.pay.toFixed(2)}<br>SAN ${session.san} · REP ${session.rep} · LAW ${session.law}`;
+        resPrimary.textContent = isFinal ? 'PLAY AGAIN (NIGHT 1)' : `CLOCK IN: NIGHT ${nextNight}`;
+        resPrimary.onclick = () => startNight(isFinal ? 1 : nextNight);
+        setScreen('result');
+        return;
+      }
+    }
+    spawnCurrentCustomerCar(session.customerIndex);
   };
 
   // Button bindings
@@ -620,7 +666,7 @@ function bootstrap(): void {
       }
 
       // Hold-to-decide actions (0.65 s hold, keyboard or touch/pointer)
-      if (!modalOpen && session.currentCustomer) {
+      if (!modalOpen && session.currentCustomer && customerReadyAtCounter) {
         const holdRate = dt / 0.65;
         holdServe =
           keys.has('KeyF') || pointerServeHeld
@@ -655,15 +701,29 @@ function bootstrap(): void {
       }
     }
 
-    customerRig.update(dt, elapsed, fps.position);
+    customerRig.update(dt, elapsed, fps.position, fps);
     gasStation.update(
       dt,
       elapsed,
       session?.config.weather ?? 'rain',
       session?.powerOutage ?? false,
       session?.currentCustomer ?? null,
+      () => {
+        customerRig.beginStoreEntry(
+          gasStation.carParkingSpot.x,
+          gasStation.carParkingSpot.z,
+          session?.customerIndex ?? 0,
+        );
+      },
+      () => {
+        finishPendingOrNextCustomer();
+      },
     );
-    gasStation.renderPhysicalMonitors(renderer, elapsed, session?.currentCustomer ?? null);
+    gasStation.renderPhysicalMonitorsAndMirror(
+      renderer,
+      customerRig.group,
+      session?.currentCustomer ?? null,
+    );
 
     renderer.render(scene, fps.camera);
     updatePerf(dt, performance.now() - frameStart);
