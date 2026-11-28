@@ -19,9 +19,9 @@ export class FpsController {
   private walkBobPhase = 0;
   private walkBobOffset = 0;
 
-  private readonly walkSpeed = 3.8;
+  private readonly walkSpeed = 4.0;
   private readonly playerRadius = 0.35;
-  private readonly roomBounds = { minX: -7.6, maxX: 7.6, minZ: -5.6, maxZ: 6.1 };
+  private readonly roomBounds = { minX: -18.0, maxX: 18.0, minZ: -20.0, maxZ: 11.7 };
   private readonly obstacles: ObstacleBox[] = [];
 
   private readonly forward = new THREE.Vector3();

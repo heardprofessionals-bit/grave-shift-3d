@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { CustomerProfile } from '../game/types.js';
+import type { CustomerRig } from './customerRig.js';
 import type { FpsController } from './fpsController.js';
 import {
   createCeilingTilePbr,
@@ -17,26 +18,39 @@ export interface CctvCameraInfo {
 
 export type CarVariant = 'sedan' | 'suv' | 'pickup' | 'ev';
 
+interface CarSlotState {
+  spot: { x: number; z: number };
+  car: { group: THREE.Group; headlight: THREE.SpotLight } | null;
+  state: 'none' | 'driving_in' | 'parked' | 'driving_out';
+  x: number;
+  onParked?: () => void;
+  onLeft?: () => void;
+}
+
 export interface GasStationScene {
   interactables: THREE.Object3D[];
   cctvCameras: CctvCameraInfo[];
-  carParkingSpot: { x: number; z: number };
+  carSpots: { x: number; z: number }[];
   triggerDoorSwing: () => void;
-  startCarDriveIn: (variant: CarVariant, color: string) => void;
-  startCarDriveOut: () => void;
+  triggerBathroomDoorSwing: () => void;
+  startCarDriveIn: (
+    slot: number,
+    variant: CarVariant,
+    color: string,
+    onParked: () => void,
+  ) => void;
+  startCarDriveOut: (slot: number, onLeft: () => void) => void;
   update: (
     dt: number,
     elapsed: number,
     weather: 'rain' | 'clear',
     powerOutage: boolean,
-    customer: CustomerProfile | null,
-    onCarParked: () => void,
-    onCarLeft: () => void,
+    monsterProximity: boolean,
+    anyCamShiftMonster: boolean,
   ) => void;
-  renderPhysicalMonitorsAndMirror: (
+  renderPhysicalMonitorsAndMirrors: (
     renderer: THREE.WebGLRenderer,
-    customerGroup: THREE.Group,
-    customer: CustomerProfile | null,
+    rigs: readonly CustomerRig[],
   ) => void;
   renderCctvModalFeed: (
     renderer: THREE.WebGLRenderer,
@@ -44,7 +58,7 @@ export interface GasStationScene {
     outCanvas: HTMLCanvasElement,
     dateLabel: string,
     clockLabel: string,
-    customer: CustomerProfile | null,
+    anyStaticMonster: boolean,
     elapsed: number,
   ) => void;
 }
@@ -108,7 +122,6 @@ function createModernCar(
   cabin.castShadow = true;
   group.add(cabin);
 
-  // Interior seat/dash silhouettes visible through tinted glass
   const seatMat = new THREE.MeshStandardMaterial({ color: '#1b1d22', roughness: 0.9 });
   const dash = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.26, 1.35), seatMat);
   dash.position.set(cabin.position.x + cabinLen * 0.28, 0.96, 0);
@@ -129,7 +142,6 @@ function createModernCar(
     group.add(mirror);
   }
 
-  // Spoked alloy wheels + brake calipers
   const tireGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.24, 16);
   const rimGeo = new THREE.CylinderGeometry(0.21, 0.21, 0.25, 12);
   const spokeGeo = new THREE.BoxGeometry(0.36, 0.04, 0.26);
@@ -152,7 +164,6 @@ function createModernCar(
     }
   }
 
-  // Recessed LED DRL Headlights & Taillights
   const ledHeadMat = new THREE.MeshBasicMaterial({ color: '#eef7ff' });
   for (const hz of [-0.68, 0.68]) {
     const hl = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.09, 0.38), ledHeadMat);
@@ -182,11 +193,14 @@ export function buildGasStationScene(
   const interactables: THREE.Object3D[] = [];
   const renderTargetDisplayMeshes: THREE.Object3D[] = [];
 
-  // 1. Bright Natural Layered Lighting
+  // 1. Bright Natural Layered Lighting + CCTV IR Fill
   const hemi = new THREE.HemisphereLight('#c4d8f5', '#3d352b', 0.95);
   scene.add(hemi);
 
-  const moonLight = new THREE.DirectionalLight('#7a97c9', 0.65);
+  const cctvIrLight = new THREE.AmbientLight('#d4ffe6', 0);
+  scene.add(cctvIrLight);
+
+  const moonLight = new THREE.DirectionalLight('#7a97c9', 0.68);
   moonLight.position.set(16, 26, -24);
   scene.add(moonLight);
 
@@ -205,6 +219,14 @@ export function buildGasStationScene(
   }
   fluorLights[0]!.castShadow = true;
 
+  const bathLight = new THREE.PointLight('#e8f2ff', 1.6, 8, 1.5);
+  bathLight.position.set(2.3, 3.2, 9.2);
+  scene.add(bathLight);
+
+  const storageLight = new THREE.PointLight('#ffe0b2', 1.4, 8, 1.5);
+  storageLight.position.set(6.3, 3.2, 9.2);
+  scene.add(storageLight);
+
   const coolerLight = new THREE.PointLight('#9fe8ff', 1.8, 10, 1.4);
   coolerLight.position.set(6.5, 1.9, -1.0);
   scene.add(coolerLight);
@@ -214,35 +236,33 @@ export function buildGasStationScene(
   counterLamp.castShadow = true;
   scene.add(counterLamp);
 
-  const canopyLight = new THREE.PointLight('#ffbe78', 5.5, 36, 1.2);
+  const canopyLight = new THREE.PointLight('#ffbe78', 5.8, 38, 1.2);
   canopyLight.position.set(0, 4.6, -13.5);
   scene.add(canopyLight);
 
-  const lotLight = new THREE.PointLight('#9fb8e0', 2.6, 28, 1.3);
+  const lotLight = new THREE.PointLight('#9fb8e0', 2.8, 30, 1.3);
   lotLight.position.set(-8, 5.2, -9.5);
   scene.add(lotLight);
 
-  // 2. Procedural PBR Room Surfaces
+  // 2. Main Store + Back Rooms (Bathroom + Storage)
   const floorPbr = createFloorPbr();
-  const floor = new THREE.Mesh(
-    new THREE.PlaneGeometry(16, 12.5),
-    new THREE.MeshStandardMaterial({
-      map: floorPbr.map,
-      bumpMap: floorPbr.bumpMap,
-      bumpScale: 0.015,
-      roughnessMap: floorPbr.roughnessMap,
-      roughness: 0.9,
-      metalness: 0.08,
-    }),
-  );
+  const floorMat = new THREE.MeshStandardMaterial({
+    map: floorPbr.map,
+    bumpMap: floorPbr.bumpMap,
+    bumpScale: 0.015,
+    roughnessMap: floorPbr.roughnessMap,
+    roughness: 0.9,
+    metalness: 0.08,
+  });
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(16, 18.2), floorMat);
   floor.rotation.x = -Math.PI / 2;
-  floor.position.set(0, 0, 0.25);
+  floor.position.set(0, 0, 3.1);
   floor.receiveShadow = true;
   scene.add(floor);
 
   const ceilPbr = createCeilingTilePbr();
   const ceiling = new THREE.Mesh(
-    new THREE.PlaneGeometry(16, 12.5),
+    new THREE.PlaneGeometry(16, 18.2),
     new THREE.MeshStandardMaterial({
       map: ceilPbr.map,
       bumpMap: ceilPbr.bumpMap,
@@ -252,7 +272,7 @@ export function buildGasStationScene(
     }),
   );
   ceiling.rotation.x = Math.PI / 2;
-  ceiling.position.set(0, 3.6, 0.25);
+  ceiling.position.set(0, 3.6, 3.1);
   scene.add(ceiling);
 
   const fixtureMat = new THREE.MeshStandardMaterial({ color: '#2b2f38', roughness: 0.5 });
@@ -261,10 +281,10 @@ export function buildGasStationScene(
     emissive: '#e6f2ff',
     emissiveIntensity: 1.6,
   });
-  for (const [fx, fz] of fluorCoords) {
-    const housing = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.08, 0.45), fixtureMat);
+  for (const [fx, fz] of [...fluorCoords, [2.3, 9.2], [6.3, 9.2]] as [number, number][]) {
+    const housing = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.08, 0.42), fixtureMat);
     housing.position.set(fx, 3.55, fz);
-    const tube = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.04, 0.3), tubeMat);
+    const tube = new THREE.Mesh(new THREE.BoxGeometry(1.46, 0.04, 0.28), tubeMat);
     tube.position.set(fx, 3.5, fz);
     scene.add(housing, tube);
   }
@@ -277,67 +297,30 @@ export function buildGasStationScene(
     roughnessMap: wallPbr.roughnessMap,
     roughness: 0.9,
   });
-  const backWall = new THREE.Mesh(new THREE.BoxGeometry(16, 3.6, 0.2), wallMat);
-  backWall.position.set(0, 1.8, 6.5);
-  scene.add(backWall);
 
-  const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.2, 3.6, 12.5), wallMat);
-  leftWall.position.set(-8.0, 1.8, 0.25);
-  scene.add(leftWall);
+  const addWall = (cx: number, cz: number, w: number, d: number, h = 3.6): void => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
+    m.position.set(cx, h * 0.5, cz);
+    m.receiveShadow = true;
+    scene.add(m);
+    fps.addObstacle(cx - w * 0.5, cx + w * 0.5, cz - d * 0.5, cz + d * 0.5);
+  };
 
-  const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.2, 3.6, 12.5), wallMat);
-  rightWall.position.set(8.0, 1.8, 0.25);
-  scene.add(rightWall);
+  // Outer store walls
+  addWall(-8.0, 3.0, 0.24, 18.2); // Left wall
+  addWall(8.0, 3.0, 0.24, 18.2);  // Right wall
+  addWall(0, 12.1, 16.2, 0.24);   // Far back wall
 
-  // Baseboard trim & wall conduit pipes
-  const trimMat = new THREE.MeshStandardMaterial({ color: '#20242c', roughness: 0.6 });
-  const backTrim = new THREE.Mesh(new THREE.BoxGeometry(15.8, 0.14, 0.05), trimMat);
-  backTrim.position.set(0, 0.07, 6.38);
-  const conduit = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.025, 0.025, 15.6, 8),
-    new THREE.MeshStandardMaterial({ color: '#78808c', metalness: 0.7, roughness: 0.35 }),
-  );
-  conduit.rotation.z = Math.PI / 2;
-  conduit.position.set(0, 3.15, 6.36);
-  scene.add(backTrim, conduit);
+  // Partition wall at z = 6.5 with doorways to Bathroom (x: 2.8..4.2) & Storage (x: 5.4..6.8)
+  addWall(-2.6, 6.5, 10.8, 0.22); // x: [-8.0, 2.8]
+  addWall(4.8, 6.5, 1.2, 0.22);   // x: [4.2, 5.4]
+  addWall(7.4, 6.5, 1.2, 0.22);   // x: [6.8, 8.0]
+  // Divider between Bathroom & Storage (x = 4.6, z: [6.5, 12.1])
+  addWall(4.6, 9.3, 0.2, 5.6);
+  // Left wall of Bathroom (x = 0.0, z: [6.5, 12.1])
+  addWall(0.0, 9.3, 0.2, 5.6);
 
-  // Ceiling CCTV Camera Housings with Blinking Red LEDs
-  const camLedMats: THREE.MeshBasicMaterial[] = [];
-  for (const [cx, cz, rotY] of [[-6.2, -5.6, -0.45], [4.2, 3.6, 2.5]] as const) {
-    const camHousing = new THREE.Mesh(
-      new THREE.BoxGeometry(0.16, 0.14, 0.32),
-      new THREE.MeshStandardMaterial({ color: '#d0d5dd', roughness: 0.4 }),
-    );
-    camHousing.position.set(cx, 3.3, cz);
-    camHousing.rotation.y = rotY;
-    const ledMat = new THREE.MeshBasicMaterial({ color: '#ff2b2b' });
-    const led = new THREE.Mesh(new THREE.SphereGeometry(0.022, 6, 6), ledMat);
-    led.position.set(cx, 3.28, cz + 0.15);
-    camLedMats.push(ledMat);
-    scene.add(camHousing, led);
-  }
-
-  // Hanging Aisle Signs
-  const signA = new THREE.Mesh(
-    new THREE.BoxGeometry(1.6, 0.36, 0.06),
-    new THREE.MeshStandardMaterial({ map: createSignTexture('SNACKS & CHIPS', '#1b2638', '#f4efe6') }),
-  );
-  signA.position.set(-4.2, 2.85, -1.2);
-  const signB = new THREE.Mesh(
-    new THREE.BoxGeometry(1.6, 0.36, 0.06),
-    new THREE.MeshStandardMaterial({ map: createSignTexture('COLD DRINKS', '#1b2638', '#78d8ff') }),
-  );
-  signB.position.set(4.6, 2.85, -1.2);
-  scene.add(signA, signB);
-
-  // Yellow "WET FLOOR" A-Frame Sign near Door
-  const wetSignMat = new THREE.MeshStandardMaterial({ color: '#e6b822', roughness: 0.45 });
-  const wetSign = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.68, 4), wetSignMat);
-  wetSign.position.set(-1.6, 0.34, -4.7);
-  wetSign.rotation.y = Math.PI / 4;
-  scene.add(wetSign);
-
-  // Storefront Glass & Swinging Door
+  // Storefront Glass & Colliders (doorway open at x: [-0.85, 0.85])
   const glassMat = new THREE.MeshPhysicalMaterial({
     color: '#a8c6e0',
     transparent: true,
@@ -345,42 +328,138 @@ export function buildGasStationScene(
     roughness: 0.08,
     metalness: 0.05,
   });
-  const leftGlass = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 3.3), glassMat);
-  leftGlass.position.set(-4.35, 1.75, -6.0);
-  const rightGlass = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 3.3), glassMat);
-  rightGlass.position.set(4.35, 1.75, -6.0);
+  const leftGlass = new THREE.Mesh(new THREE.PlaneGeometry(7.15, 3.3), glassMat);
+  leftGlass.position.set(-4.42, 1.75, -6.0);
+  const rightGlass = new THREE.Mesh(new THREE.PlaneGeometry(7.15, 3.3), glassMat);
+  rightGlass.position.set(4.42, 1.75, -6.0);
   scene.add(leftGlass, rightGlass);
+  fps.addObstacle(-8.0, -0.85, -6.12, -5.88);
+  fps.addObstacle(0.85, 8.0, -6.12, -5.88);
 
+  // Neon OPEN & BEER Window Signs + Promo Posters + Missing-Person Bulletin Board
+  const openSign = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.1, 0.45),
+    new THREE.MeshBasicMaterial({ map: createSignTexture('OPEN 24H', '#120810', '#ff4d6d') }),
+  );
+  openSign.position.set(-2.2, 2.15, -5.88);
+  const beerSign = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.1, 0.45),
+    new THREE.MeshBasicMaterial({ map: createSignTexture('ICE COLD', '#0a1424', '#5ce1e6') }),
+  );
+  beerSign.position.set(2.2, 2.15, -5.88);
+  const bulletin = new THREE.Mesh(
+    new THREE.BoxGeometry(1.3, 0.9, 0.06),
+    new THREE.MeshStandardMaterial({
+      map: createSignTexture('MISSING', '#6e5233', '#f4efe6', 'HARLAN COUNTY'),
+    }),
+  );
+  bulletin.position.set(-5.2, 1.75, 6.35);
+  scene.add(openSign, beerSign, bulletin);
+
+  // Swinging Front Glass Door
   const doorPivot = new THREE.Group();
-  doorPivot.position.set(-0.75, 0, -6.0);
-  const doorGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.46, 2.55), glassMat);
-  doorGlass.position.set(0.73, 1.3, 0);
+  doorPivot.position.set(-0.85, 0, -6.0);
+  const doorGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.66, 2.55), glassMat);
+  doorGlass.position.set(0.83, 1.3, 0);
   const doorFrame = new THREE.Mesh(
     new THREE.BoxGeometry(0.08, 2.6, 0.08),
     new THREE.MeshStandardMaterial({ color: '#c4cad4', metalness: 0.65 }),
   );
-  doorFrame.position.set(1.46, 1.3, 0);
+  doorFrame.position.set(1.66, 1.3, 0);
   const pushBar = new THREE.Mesh(
-    new THREE.BoxGeometry(1.15, 0.06, 0.08),
+    new THREE.BoxGeometry(1.3, 0.06, 0.08),
     new THREE.MeshStandardMaterial({ color: '#d0d6e0', metalness: 0.85, roughness: 0.2 }),
   );
-  pushBar.position.set(0.73, 1.12, 0.04);
-  const doorCloser = new THREE.Mesh(
-    new THREE.BoxGeometry(0.32, 0.08, 0.08),
-    new THREE.MeshStandardMaterial({ color: '#333840', metalness: 0.6 }),
-  );
-  doorCloser.position.set(0.24, 2.52, 0.04);
-  doorPivot.add(doorGlass, doorFrame, pushBar, doorCloser);
+  pushBar.position.set(0.83, 1.12, 0.04);
+  doorPivot.add(doorGlass, doorFrame, pushBar);
   scene.add(doorPivot);
 
+  // Swinging Bathroom Door
+  const bathDoorPivot = new THREE.Group();
+  bathDoorPivot.position.set(2.8, 0, 6.5);
+  const bathDoor = new THREE.Mesh(
+    new THREE.BoxGeometry(1.32, 2.4, 0.06),
+    new THREE.MeshStandardMaterial({ color: '#6b533b', roughness: 0.65 }),
+  );
+  bathDoor.position.set(0.66, 1.2, 0);
+  bathDoorPivot.add(bathDoor);
+  scene.add(bathDoorPivot);
+
   const mullionMat = new THREE.MeshStandardMaterial({ color: '#b4bcc8', metalness: 0.65, roughness: 0.3 });
-  for (const mx of [-7.9, -4.3, -0.75, 0.75, 4.3, 7.9]) {
+  for (const mx of [-7.9, -4.3, -0.85, 0.85, 4.3, 7.9]) {
     const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.1, 3.6, 0.12), mullionMat);
     mullion.position.set(mx, 1.8, -6.0);
     scene.add(mullion);
   }
 
-  // 3. Wood Counter + Clutter + Coffee/Fountain Station + Lottery Display
+  // 3. Customer Bathroom Props (x: 0.2..4.4, z: 6.7..11.9)
+  const porcelainMat = new THREE.MeshStandardMaterial({ color: '#eef2f5', roughness: 0.2 });
+  const toiletBase = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.18, 0.42, 12), porcelainMat);
+  toiletBase.position.set(0.85, 0.21, 11.1);
+  const toiletTank = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.45, 0.22), porcelainMat);
+  toiletTank.position.set(0.85, 0.62, 11.45);
+  const sinkPedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 0.78, 10), porcelainMat);
+  sinkPedestal.position.set(0.55, 0.39, 8.6);
+  const sinkBasin = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.16, 0.56), porcelainMat);
+  sinkBasin.position.set(0.55, 0.84, 8.6);
+  scene.add(toiletBase, toiletTank, sinkPedestal, sinkBasin);
+  fps.addObstacle(0.2, 1.2, 10.7, 11.7);
+  fps.addObstacle(0.2, 0.9, 8.2, 9.0);
+
+  // Live Bathroom Wall Mirror (uses mirrorRT texture, no feedback loop!)
+  const mirrorRT = new THREE.WebGLRenderTarget(256, 256);
+  const mirrorCam = new THREE.PerspectiveCamera(78, 1, 0.2, 30);
+  mirrorCam.position.set(0, 3.08, -2.35);
+  mirrorCam.lookAt(0, 1.1, 1.5);
+
+  const bathMirrorRT = new THREE.WebGLRenderTarget(192, 192);
+  const bathMirrorCam = new THREE.PerspectiveCamera(72, 1, 0.2, 12);
+  bathMirrorCam.position.set(0.22, 1.5, 8.6);
+  bathMirrorCam.lookAt(2.5, 1.35, 8.6);
+
+  const bathMirrorMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.75, 0.9),
+    new THREE.MeshStandardMaterial({ map: bathMirrorRT.texture, roughness: 0.1, metalness: 0.35 }),
+  );
+  bathMirrorMesh.position.set(0.14, 1.55, 8.6);
+  bathMirrorMesh.rotation.y = Math.PI / 2;
+  scene.add(bathMirrorMesh);
+  renderTargetDisplayMeshes.push(bathMirrorMesh);
+
+  // 4. Back Storage Room Props (x: 4.8..7.8, z: 6.7..11.9) + Interactive Breaker Panel
+  const rackMat = new THREE.MeshStandardMaterial({ color: '#4c525e', metalness: 0.6, roughness: 0.45 });
+  const boxMat = new THREE.MeshStandardMaterial({ color: '#9c7850', roughness: 0.85 });
+  const rack = new THREE.Mesh(new THREE.BoxGeometry(0.7, 2.2, 3.4), rackMat);
+  rack.position.set(7.45, 1.1, 9.6);
+  const crateA = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.45, 0.65), boxMat);
+  crateA.position.set(7.4, 2.4, 9.0);
+  const crateB = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.45, 0.65), boxMat);
+  crateB.position.set(7.4, 2.4, 10.2);
+  const mopBucket = new THREE.Mesh(
+    new THREE.BoxGeometry(0.36, 0.34, 0.42),
+    new THREE.MeshStandardMaterial({ color: '#e6b822', roughness: 0.4 }),
+  );
+  mopBucket.position.set(5.2, 0.17, 11.2);
+  scene.add(rack, crateA, crateB, mopBucket);
+  fps.addObstacle(7.0, 7.9, 7.8, 11.4);
+
+  const breakerGroup = new THREE.Group();
+  breakerGroup.userData.interactId = 'breaker';
+  const breakerBox = new THREE.Mesh(
+    new THREE.BoxGeometry(0.45, 0.65, 0.14),
+    new THREE.MeshStandardMaterial({ color: '#3b4048', metalness: 0.6, roughness: 0.4 }),
+  );
+  breakerBox.position.set(5.4, 1.55, 11.9);
+  const breakerLed = new THREE.Mesh(
+    new THREE.SphereGeometry(0.03, 8, 8),
+    new THREE.MeshBasicMaterial({ color: '#3aff7a' }),
+  );
+  breakerLed.position.set(5.52, 1.75, 11.82);
+  breakerGroup.add(breakerBox, breakerLed);
+  scene.add(breakerGroup);
+  interactables.push(breakerGroup);
+
+  // 5. Counter, Roller Grill, Props, CRTs, Mirror
   const woodPbr = createWoodCounterPbr();
   const woodMat = new THREE.MeshStandardMaterial({
     map: woodPbr.map,
@@ -401,48 +480,30 @@ export function buildGasStationScene(
   scene.add(counterTop);
   fps.addObstacle(-2.66, 2.66, 2.12, 3.18);
 
-  // Lottery display + Coffee station + Trash bin
-  const lotteryBox = new THREE.Mesh(
-    new THREE.BoxGeometry(0.45, 0.48, 0.22),
-    new THREE.MeshStandardMaterial({ color: '#2b6b45', roughness: 0.4 }),
+  // Glowing Roller Grill / Hot-Dog Warmer
+  const grillBase = new THREE.Mesh(
+    new THREE.BoxGeometry(0.58, 0.14, 0.42),
+    new THREE.MeshStandardMaterial({ color: '#b4bcc8', metalness: 0.75, roughness: 0.25 }),
   );
-  lotteryBox.position.set(1.8, 1.25, 2.65);
+  grillBase.position.set(1.9, 1.08, 2.65);
+  const grillGlow = new THREE.Mesh(
+    new THREE.BoxGeometry(0.5, 0.06, 0.34),
+    new THREE.MeshBasicMaterial({ color: '#ff944d' }),
+  );
+  grillGlow.position.set(1.9, 1.18, 2.65);
+  scene.add(grillBase, grillGlow);
+
+  // Coffee station & trash bin
   const coffeeStation = new THREE.Mesh(
     new THREE.BoxGeometry(1.1, 0.85, 0.65),
     new THREE.MeshStandardMaterial({ color: '#2b2e35', metalness: 0.45, roughness: 0.4 }),
   );
-  coffeeStation.position.set(4.5, 1.4, 5.95);
+  coffeeStation.position.set(-6.5, 1.4, 5.85);
   const coffeeCounter = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.96, 0.85), woodMat);
-  coffeeCounter.position.set(4.5, 0.48, 5.95);
-  const trashBin = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.24, 0.2, 0.62, 12),
-    new THREE.MeshStandardMaterial({ color: '#2a2e35', roughness: 0.7 }),
-  );
-  trashBin.position.set(3.2, 0.31, 5.95);
-  scene.add(lotteryBox, coffeeStation, coffeeCounter, trashBin);
-  fps.addObstacle(3.75, 5.25, 5.45, 6.45);
+  coffeeCounter.position.set(-6.5, 0.48, 5.85);
+  scene.add(coffeeStation, coffeeCounter);
+  fps.addObstacle(-7.25, -5.75, 5.35, 6.35);
 
-  const mug = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.045, 0.042, 0.11, 12),
-    new THREE.MeshStandardMaterial({ color: '#d8cfb8', roughness: 0.35 }),
-  );
-  mug.position.set(-0.2, 1.06, 2.88);
-  const paper = new THREE.Mesh(
-    new THREE.BoxGeometry(0.28, 0.015, 0.22),
-    new THREE.MeshStandardMaterial({ color: '#cbc4b2', roughness: 0.9 }),
-  );
-  paper.position.set(-0.25, 1.015, 2.52);
-  paper.rotation.y = 0.14;
-  scene.add(mug, paper);
-
-  const cigRack = new THREE.Mesh(
-    new THREE.BoxGeometry(1.4, 0.65, 0.2),
-    new THREE.MeshStandardMaterial({ color: '#3b414d', metalness: 0.4, roughness: 0.5 }),
-  );
-  cigRack.position.set(0, 2.2, 6.32);
-  scene.add(cigRack);
-
-  // Cash Register
   const registerGroup = new THREE.Group();
   registerGroup.userData.interactId = 'register';
   const regMetal = new THREE.MeshStandardMaterial({ color: '#7a808a', metalness: 0.55, roughness: 0.4 });
@@ -450,22 +511,15 @@ export function buildGasStationScene(
   regDrawer.position.set(0.75, 1.06, 2.65);
   const regUpper = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.2, 0.28), regMetal);
   regUpper.position.set(0.75, 1.21, 2.61);
-  const regKeys = new THREE.Mesh(
-    new THREE.BoxGeometry(0.36, 0.04, 0.16),
-    new THREE.MeshStandardMaterial({ color: '#1b1e24', roughness: 0.5 }),
-  );
-  regKeys.position.set(0.75, 1.15, 2.74);
-  regKeys.rotation.x = 0.35;
   const regDisplay = new THREE.Mesh(
     new THREE.BoxGeometry(0.22, 0.07, 0.04),
     new THREE.MeshBasicMaterial({ color: '#3aff7a' }),
   );
   regDisplay.position.set(0.75, 1.34, 2.58);
-  registerGroup.add(regDrawer, regUpper, regKeys, regDisplay);
+  registerGroup.add(regDrawer, regUpper, regDisplay);
   scene.add(registerGroup);
   interactables.push(registerGroup);
 
-  // Radio
   const radioGroup = new THREE.Group();
   radioGroup.userData.interactId = 'radio';
   const radioBox = new THREE.Mesh(
@@ -482,7 +536,6 @@ export function buildGasStationScene(
   scene.add(radioGroup);
   interactables.push(radioGroup);
 
-  // Wall Phone
   const phoneGroup = new THREE.Group();
   phoneGroup.userData.interactId = 'phone';
   const phoneMat = new THREE.MeshStandardMaterial({ color: '#181b20', roughness: 0.35 });
@@ -494,12 +547,6 @@ export function buildGasStationScene(
   phoneGroup.add(phoneBody, handset);
   scene.add(phoneGroup);
   interactables.push(phoneGroup);
-
-  // Live Overhead Shoplift Dome Mirror
-  const mirrorRT = new THREE.WebGLRenderTarget(256, 256);
-  const mirrorCam = new THREE.PerspectiveCamera(78, 1, 0.2, 30);
-  mirrorCam.position.set(0, 3.08, -2.35);
-  mirrorCam.lookAt(0, 1.1, 1.5);
 
   const mirrorGroup = new THREE.Group();
   mirrorGroup.userData.interactId = 'mirror';
@@ -519,7 +566,6 @@ export function buildGasStationScene(
   interactables.push(mirrorGroup);
   renderTargetDisplayMeshes.push(mirrorMesh);
 
-  // Twin Beveled CRT Security Monitors
   const rtA = new THREE.WebGLRenderTarget(256, 192);
   const rtB = new THREE.WebGLRenderTarget(256, 192);
   const modalRT = new THREE.WebGLRenderTarget(320, 240);
@@ -532,7 +578,6 @@ export function buildGasStationScene(
     new THREE.MeshBasicMaterial({ map: rtA.texture }),
     new THREE.MeshBasicMaterial({ map: rtB.texture }),
   ];
-
   for (let i = 0; i < 2; i++) {
     const mx = -1.02 + i * 0.46;
     const casing = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.32, 0.32), crtCaseMat);
@@ -545,7 +590,7 @@ export function buildGasStationScene(
   scene.add(monitorsGroup);
   interactables.push(monitorsGroup);
 
-  // 4. Shopping Aisles + Beverage Coolers + Solid Obstacles
+  // 6. Shopping Aisles & Coolers
   const shelfMat = new THREE.MeshStandardMaterial({ color: '#3b414b', roughness: 0.68 });
   const addShelf = (cx: number, cz: number, w: number, h: number, d: number): void => {
     const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), shelfMat);
@@ -555,7 +600,6 @@ export function buildGasStationScene(
     scene.add(m);
     fps.addObstacle(cx - w * 0.5, cx + w * 0.5, cz - d * 0.5, cz + d * 0.5);
   };
-
   addShelf(-7.35, -1.2, 0.9, 2.1, 6.2);
   addShelf(-4.2, -1.2, 1.1, 1.65, 3.6);
   addShelf(3.8, -1.2, 1.1, 1.65, 3.6);
@@ -596,10 +640,30 @@ export function buildGasStationScene(
   if (canInst.instanceColor) canInst.instanceColor.needsUpdate = true;
   scene.add(canInst);
 
-  // 5. Exterior: Wet Asphalt PBR, Detailed Fuel Pumps, Bollards, Price Sign, Utility Poles, Trees
+  // 7. Outdoor Props: Ice Chest, Soda Vending Machine, Trash Bin, Attendant Car, Lot
+  const iceChest = new THREE.Mesh(
+    new THREE.BoxGeometry(1.5, 1.0, 0.85),
+    new THREE.MeshStandardMaterial({ color: '#dbe8f5', roughness: 0.4 }),
+  );
+  iceChest.position.set(-3.2, 0.5, -6.55);
+  const vending = new THREE.Mesh(
+    new THREE.BoxGeometry(1.1, 2.0, 0.85),
+    new THREE.MeshStandardMaterial({ color: '#a82c2c', emissive: '#ff6644', emissiveIntensity: 0.25 }),
+  );
+  vending.position.set(3.4, 1.0, -6.55);
+  const outdoorTrash = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.28, 0.24, 0.85, 10),
+    new THREE.MeshStandardMaterial({ color: '#2b3038', roughness: 0.7 }),
+  );
+  outdoorTrash.position.set(-1.6, 0.42, -6.55);
+  scene.add(iceChest, vending, outdoorTrash);
+  fps.addObstacle(-4.0, -2.4, -7.0, -6.1);
+  fps.addObstacle(2.8, 4.0, -7.0, -6.1);
+  fps.addObstacle(-1.9, -1.3, -6.9, -6.2);
+
   const asphaltPbr = createWetAsphaltPbr();
   const road = new THREE.Mesh(
-    new THREE.PlaneGeometry(76, 34),
+    new THREE.PlaneGeometry(76, 36),
     new THREE.MeshStandardMaterial({
       map: asphaltPbr.map,
       bumpMap: asphaltPbr.bumpMap,
@@ -610,7 +674,7 @@ export function buildGasStationScene(
     }),
   );
   road.rotation.x = -Math.PI / 2;
-  road.position.set(0, -0.02, -16);
+  road.position.set(0, -0.02, -17);
   scene.add(road);
 
   const island = new THREE.Mesh(
@@ -621,7 +685,6 @@ export function buildGasStationScene(
   scene.add(island);
   fps.addObstacle(-4.2, 4.2, -14.4, -12.6);
 
-  // Yellow safety bollards + detailed pumps with hoses & digital displays
   const bollardMat = new THREE.MeshStandardMaterial({ color: '#e6b822', roughness: 0.4 });
   for (const [bx, bz] of [[-4.0, -12.5], [4.0, -12.5], [-4.0, -14.5], [4.0, -14.5]] as const) {
     const bol = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.9, 10), bollardMat);
@@ -663,7 +726,6 @@ export function buildGasStationScene(
   }
   scene.add(canopyRoof, signMesh);
 
-  // Roadside Price Sign + Utility Poles + Distant Tree Silhouettes
   const pricePost = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 4.4, 8), pillarMat);
   pricePost.position.set(-11.5, 2.2, -16.5);
   const priceBoard = new THREE.Mesh(
@@ -675,50 +737,56 @@ export function buildGasStationScene(
   priceBoard.position.set(-11.5, 3.8, -16.5);
   scene.add(pricePost, priceBoard);
 
-  const poleMat = new THREE.MeshStandardMaterial({ color: '#3b2e24', roughness: 0.9 });
-  for (const ux of [-18, 18]) {
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 8.5, 8), poleMat);
-    pole.position.set(ux, 4.25, -21);
-    scene.add(pole);
-  }
+  // Attendant's Parked Car
+  const attendantCar = createModernCar('sedan', '#2b3648');
+  attendantCar.headlight.intensity = 0;
+  attendantCar.group.position.set(10.8, 0, -4.0);
+  attendantCar.group.rotation.y = Math.PI * 0.5;
+  scene.add(attendantCar.group);
+  fps.addObstacle(9.7, 11.9, -6.5, -1.5);
 
-  const treeMat = new THREE.MeshStandardMaterial({ color: '#0d1412', roughness: 0.95 });
-  for (const [tx, tz] of [[-16, -25], [-10, -27], [12, -26], [19, -24]] as const) {
-    const tree = new THREE.Mesh(new THREE.ConeGeometry(2.2, 7.5, 7), treeMat);
-    tree.position.set(tx, 3.7, tz);
-    scene.add(tree);
-  }
+  // 8. 3 Concurrent Customer Car Slots
+  const carSpots = [
+    { x: -4.4, z: -9.6 },
+    { x: 1.8, z: -9.6 },
+    { x: -10.2, z: -9.2 },
+  ];
+  const carSlots: CarSlotState[] = carSpots.map((spot) => ({
+    spot,
+    car: null,
+    state: 'none',
+    x: -30,
+  }));
 
-  // Ambient parked SUV at far right lot
-  const parkedCar = createModernCar('suv', '#2e3c4f');
-  parkedCar.headlight.intensity = 0;
-  parkedCar.group.position.set(7.2, 0, -9.8);
-  parkedCar.group.rotation.y = Math.PI * 0.5;
-  scene.add(parkedCar.group);
-  fps.addObstacle(6.1, 8.3, -12.3, -7.3);
-
-  // Active Customer Car
-  const carParkingSpot = { x: -2.6, z: -9.6 };
-  let activeCar: { group: THREE.Group; headlight: THREE.SpotLight } | null = null;
-  let carState: 'none' | 'driving_in' | 'parked' | 'driving_out' = 'none';
-  let carX = -30;
-
-  const startCarDriveIn = (variant: CarVariant, color: string): void => {
-    if (activeCar) scene.remove(activeCar.group);
-    activeCar = createModernCar(variant, color);
-    carX = -28;
-    activeCar.group.position.set(carX, 0, carParkingSpot.z);
-    scene.add(activeCar.group);
-    carState = 'driving_in';
+  const startCarDriveIn = (
+    slot: number,
+    variant: CarVariant,
+    color: string,
+    onParked: () => void,
+  ): void => {
+    const cs = carSlots[slot];
+    if (!cs) return;
+    if (cs.car) scene.remove(cs.car.group);
+    cs.car = createModernCar(variant, color);
+    cs.x = -28 - slot * 3;
+    cs.car.group.position.set(cs.x, 0, cs.spot.z);
+    scene.add(cs.car.group);
+    cs.state = 'driving_in';
+    cs.onParked = onParked;
   };
 
-  const startCarDriveOut = (): void => {
-    if (!activeCar) return;
-    activeCar.headlight.intensity = 4.5;
-    carState = 'driving_out';
+  const startCarDriveOut = (slot: number, onLeft: () => void): void => {
+    const cs = carSlots[slot];
+    if (!cs || !cs.car) {
+      onLeft();
+      return;
+    }
+    cs.car.headlight.intensity = 4.5;
+    cs.state = 'driving_out';
+    cs.onLeft = onLeft;
   };
 
-  // 6. True 3D World-Space Falling Rain + Ground Splash Rings
+  // 9. True 3D World-Space Rain + Splashes
   const rainCount = 380;
   const rainPositions = new Float32Array(rainCount * 6);
   for (let i = 0; i < rainCount; i++) {
@@ -743,12 +811,11 @@ export function buildGasStationScene(
   const splashCount = 48;
   const splashGeo = new THREE.RingGeometry(0.06, 0.11, 12);
   splashGeo.rotateX(-Math.PI / 2);
-  const splashMat = new THREE.MeshBasicMaterial({
-    color: '#8ab4d8',
-    transparent: true,
-    opacity: 0.35,
-  });
-  const splashInst = new THREE.InstancedMesh(splashGeo, splashMat, splashCount);
+  const splashInst = new THREE.InstancedMesh(
+    splashGeo,
+    new THREE.MeshBasicMaterial({ color: '#8ab4d8', transparent: true, opacity: 0.35 }),
+    splashCount,
+  );
   const splashSeeds: { x: number; z: number; phase: number }[] = [];
   for (let i = 0; i < splashCount; i++) {
     splashSeeds.push({
@@ -768,6 +835,7 @@ export function buildGasStationScene(
   camLurker.visible = false;
   scene.add(camLurker);
 
+  // 10. 5 Well-Lit CCTV Cameras
   const makeCctvCam = (px: number, py: number, pz: number, lx: number, ly: number, lz: number): THREE.PerspectiveCamera => {
     const c = new THREE.PerspectiveCamera(64, 4 / 3, 0.1, 70);
     c.position.set(px, py, pz);
@@ -778,16 +846,21 @@ export function buildGasStationScene(
 
   const cctvCameras: CctvCameraInfo[] = [
     { id: 0, label: 'CAM 1: PUMP ISLAND / LOT', camera: makeCctvCam(-6.2, 3.2, -6.2, 0, 1.0, -12.5) },
-    { id: 1, label: 'CAM 2: FRONT DOOR', camera: makeCctvCam(-3.2, 3.1, -2.5, 0, 1.2, -6.0) },
-    { id: 2, label: 'CAM 3: COUNTER / AISLE', camera: makeCctvCam(4.2, 3.2, 3.6, 0, 1.2, 0.5) },
-    { id: 3, label: 'CAM 4: BACK ALLEY / SIDE', camera: makeCctvCam(7.2, 3.2, -6.2, 2.0, 1.1, -15.0) },
+    { id: 1, label: 'CAM 2: DOOR / AISLES', camera: makeCctvCam(-3.5, 3.2, 1.5, -1.0, 1.1, -5.5) },
+    { id: 2, label: 'CAM 3: COUNTER', camera: makeCctvCam(4.2, 3.2, 3.8, 0, 1.2, 1.2) },
+    { id: 3, label: 'CAM 4: BATHROOM', camera: makeCctvCam(4.2, 3.2, 6.9, 1.0, 1.0, 10.5) },
+    { id: 4, label: 'CAM 5: STORAGE / LOT', camera: makeCctvCam(7.6, 3.2, 6.9, 5.6, 1.1, 10.8) },
   ];
 
   let doorSwingTimer = 0;
+  let bathDoorTimer = 0;
   let cctvThrottle = 0;
 
   const triggerDoorSwing = (): void => {
     doorSwingTimer = 2.4;
+  };
+  const triggerBathroomDoorSwing = (): void => {
+    bathDoorTimer = 2.4;
   };
 
   const setRenderTargetDisplaysVisible = (visible: boolean): void => {
@@ -801,51 +874,68 @@ export function buildGasStationScene(
     elapsed: number,
     weather: 'rain' | 'clear',
     powerOutage: boolean,
-    customer: CustomerProfile | null,
-    onCarParked: () => void,
-    onCarLeft: () => void,
+    monsterProximity: boolean,
+    anyCamShiftMonster: boolean,
   ): void => {
-    // Blinking CCTV LEDs
-    const ledOn = Math.sin(elapsed * 4.5) > 0;
-    for (const m of camLedMats) m.color.set(ledOn ? '#ff2b2b' : '#3a0808');
-
     if (powerOutage) {
       const flicker = Math.sin(elapsed * 37) > 0.88 ? 0.65 : 0.0;
       for (const fl of fluorLights) fl.intensity = flicker;
       tubeMat.emissiveIntensity = flicker > 0 ? 0.6 : 0.05;
+      (breakerLed.material as THREE.MeshBasicMaterial).color.set('#ff3a3a');
+    } else if (monsterProximity && Math.sin(elapsed * 43) > 0.78) {
+      // Spooky light flicker when player is near a monster
+      for (const fl of fluorLights) fl.intensity = 1.1;
+      tubeMat.emissiveIntensity = 0.75;
     } else {
       for (const fl of fluorLights) fl.intensity = 2.5;
       tubeMat.emissiveIntensity = 1.6;
+      (breakerLed.material as THREE.MeshBasicMaterial).color.set('#3aff7a');
     }
+
+    // Subtle bathroom light flicker
+    bathLight.intensity = Math.sin(elapsed * 29) > 0.94 ? 0.55 : 1.6;
 
     if (doorSwingTimer > 0) {
       doorSwingTimer = Math.max(0, doorSwingTimer - dt);
-      const openFactor = Math.sin((doorSwingTimer / 2.4) * Math.PI);
-      doorPivot.rotation.y = openFactor * 1.15;
+      doorPivot.rotation.y = Math.sin((doorSwingTimer / 2.4) * Math.PI) * 1.15;
     } else {
       doorPivot.rotation.y = 0;
     }
 
-    if (activeCar && carState === 'driving_in') {
-      const dist = carParkingSpot.x - carX;
-      const speed = Math.max(2.5, Math.min(11.0, dist * 0.9));
-      carX += speed * dt;
-      activeCar.group.position.x = carX;
-      if (carX >= carParkingSpot.x - 0.05) {
-        carX = carParkingSpot.x;
-        activeCar.group.position.x = carX;
-        activeCar.headlight.intensity = 0.4;
-        carState = 'parked';
-        onCarParked();
-      }
-    } else if (activeCar && carState === 'driving_out') {
-      carX += 11.5 * dt;
-      activeCar.group.position.x = carX;
-      if (carX >= 32) {
-        carState = 'none';
-        scene.remove(activeCar.group);
-        activeCar = null;
-        onCarLeft();
+    if (bathDoorTimer > 0) {
+      bathDoorTimer = Math.max(0, bathDoorTimer - dt);
+      bathDoorPivot.rotation.y = Math.sin((bathDoorTimer / 2.4) * Math.PI) * 1.1;
+    } else {
+      bathDoorPivot.rotation.y = 0;
+    }
+
+    for (const cs of carSlots) {
+      if (!cs.car) continue;
+      if (cs.state === 'driving_in') {
+        const dist = cs.spot.x - cs.x;
+        const speed = Math.max(2.5, Math.min(11.0, dist * 0.9));
+        cs.x += speed * dt;
+        cs.car.group.position.x = cs.x;
+        if (cs.x >= cs.spot.x - 0.05) {
+          cs.x = cs.spot.x;
+          cs.car.group.position.x = cs.x;
+          cs.car.headlight.intensity = 0.4;
+          cs.state = 'parked';
+          const cb = cs.onParked;
+          cs.onParked = undefined;
+          cb?.();
+        }
+      } else if (cs.state === 'driving_out') {
+        cs.x += 11.5 * dt;
+        cs.car.group.position.x = cs.x;
+        if (cs.x >= 32) {
+          cs.state = 'none';
+          scene.remove(cs.car.group);
+          cs.car = null;
+          const cb = cs.onLeft;
+          cs.onLeft = undefined;
+          cb?.();
+        }
       }
     }
 
@@ -877,34 +967,43 @@ export function buildGasStationScene(
       splashInst.instanceMatrix.needsUpdate = true;
     }
 
-    camLurker.visible = customer?.tells.some((t) => t.id === 'cam_silhouette_shift') ?? false;
+    camLurker.visible = anyCamShiftMonster;
     cctvThrottle += dt;
   };
 
-  const renderPhysicalMonitorsAndMirror = (
+  const renderPhysicalMonitorsAndMirrors = (
     renderer: THREE.WebGLRenderer,
-    customerGroup: THREE.Group,
-    customer: CustomerProfile | null,
+    rigs: readonly CustomerRig[],
   ): void => {
     if (cctvThrottle < 0.08) return;
     cctvThrottle = 0;
 
     const prevTarget = renderer.getRenderTarget();
-
-    // Hide ALL render-target display meshes to prevent WebGL feedback-loop warnings!
     setRenderTargetDisplaysVisible(false);
 
+    // Boost IR lighting during offscreen CCTV passes so feeds are crisp & bright
+    cctvIrLight.intensity = 1.55;
     renderer.setRenderTarget(rtA);
     renderer.render(scene, cctvCameras[2]!.camera);
     renderer.setRenderTarget(rtB);
     renderer.render(scene, cctvCameras[0]!.camera);
+    cctvIrLight.intensity = 0;
 
-    const prevCustVis = customerGroup.visible;
-    const mirrorMissing = customer?.tells.some((t) => t.id === 'mirror_anomaly') ?? false;
-    if (mirrorMissing) customerGroup.visible = false;
+    // Hide any rig with mirror_anomaly during BOTH dome & bathroom mirror passes
+    const savedVis = rigs.map((r) => {
+      const vis = r.group.visible;
+      if (r.hasMirrorAnomaly()) r.group.visible = false;
+      return vis;
+    });
+
     renderer.setRenderTarget(mirrorRT);
     renderer.render(scene, mirrorCam);
-    customerGroup.visible = prevCustVis;
+    renderer.setRenderTarget(bathMirrorRT);
+    renderer.render(scene, bathMirrorCam);
+
+    rigs.forEach((r, i) => {
+      r.group.visible = savedVis[i] ?? false;
+    });
 
     setRenderTargetDisplaysVisible(true);
     renderer.setRenderTarget(prevTarget);
@@ -916,16 +1015,18 @@ export function buildGasStationScene(
     outCanvas: HTMLCanvasElement,
     dateLabel: string,
     clockLabel: string,
-    customer: CustomerProfile | null,
+    anyStaticMonster: boolean,
     elapsed: number,
   ): void => {
     const camInfo = cctvCameras[camIndex] ?? cctvCameras[0]!;
     const prevTarget = renderer.getRenderTarget();
 
     setRenderTargetDisplaysVisible(false);
+    cctvIrLight.intensity = 1.75;
     renderer.setRenderTarget(modalRT);
     renderer.render(scene, camInfo.camera);
     renderer.readRenderTargetPixels(modalRT, 0, 0, 320, 240, pixelBuf);
+    cctvIrLight.intensity = 0;
     setRenderTargetDisplaysVisible(true);
     renderer.setRenderTarget(prevTarget);
 
@@ -934,15 +1035,13 @@ export function buildGasStationScene(
     const imgData = ctx.createImageData(320, 240);
     const dst = imgData.data;
 
-    const hasStatic = customer?.tells.some((t) => t.id === 'cam_static_distortion') ?? false;
-
     for (let y = 0; y < 240; y++) {
       const srcY = 239 - y;
       const tear =
-        hasStatic && Math.sin(y * 0.25 + elapsed * 24) > 0.72
+        anyStaticMonster && Math.sin(y * 0.25 + elapsed * 24) > 0.72
           ? Math.floor(Math.sin(elapsed * 55 + y) * 18)
           : 0;
-      const scanDark = y % 3 === 0 ? 0.74 : 1.0;
+      const scanDark = y % 3 === 0 ? 0.78 : 1.0;
 
       for (let x = 0; x < 320; x++) {
         const sx = Math.max(0, Math.min(319, x + tear));
@@ -952,12 +1051,12 @@ export function buildGasStationScene(
         const lum =
           (pixelBuf[sIdx]! * 0.299 + pixelBuf[sIdx + 1]! * 0.587 + pixelBuf[sIdx + 2]! * 0.114) *
           scanDark;
-        const noise = hasStatic ? (Math.random() - 0.5) * 48 : (Math.random() - 0.5) * 10;
+        const noise = anyStaticMonster ? (Math.random() - 0.5) * 42 : (Math.random() - 0.5) * 8;
         const v = Math.max(0, Math.min(255, lum + noise));
 
-        dst[dIdx] = v * 0.8;
-        dst[dIdx + 1] = v * 1.04;
-        dst[dIdx + 2] = v * 0.85;
+        dst[dIdx] = v * 0.84;
+        dst[dIdx + 1] = v * 1.06;
+        dst[dIdx + 2] = v * 0.88;
         dst[dIdx + 3] = 255;
       }
     }
@@ -974,12 +1073,13 @@ export function buildGasStationScene(
   return {
     interactables,
     cctvCameras,
-    carParkingSpot,
+    carSpots,
     triggerDoorSwing,
+    triggerBathroomDoorSwing,
     startCarDriveIn,
     startCarDriveOut,
     update,
-    renderPhysicalMonitorsAndMirror,
+    renderPhysicalMonitorsAndMirrors,
     renderCctvModalFeed,
   };
 }

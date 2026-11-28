@@ -170,6 +170,21 @@ export class Soundscape {
     osc.stop(now + 0.06);
   }
 
+  playStaticSpike(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(140, now);
+    osc.frequency.linearRampToValueAtTime(620, now + 0.09);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.04, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    osc.connect(g).connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.15);
+  }
+
   updateFootsteps(dt: number, isMoving: boolean): void {
     if (!isMoving || !this.ctx || !this.masterGain || this.muted) {
       this.stepTimer = 0.2;

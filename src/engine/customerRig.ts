@@ -6,7 +6,7 @@ import { createFabricMicroBump } from './proceduralMaterials.js';
 export type CustomerPhase =
   | 'idle_none'
   | 'driving_in'
-  | 'walking_to_shelf'
+  | 'wandering'
   | 'grabbing_item'
   | 'walking_to_counter'
   | 'at_counter'
@@ -34,7 +34,6 @@ export class CustomerRig {
   private readonly carriedItemMesh: THREE.Mesh;
   private readonly counterItemMesh: THREE.Mesh;
 
-  // Articulated rig pivots
   private readonly pelvisGroup = new THREE.Group();
   private readonly torsoGroup = new THREE.Group();
   private readonly headGroup = new THREE.Group();
@@ -51,11 +50,13 @@ export class CustomerRig {
   private readonly lapelGroup = new THREE.Group();
   private readonly camShadowFigure: THREE.Group;
 
-  private activeProfile: CustomerProfile | null = null;
+  activeProfile: CustomerProfile | null = null;
   phase: CustomerPhase = 'idle_none';
+  carSpot = { x: -4.2, z: -9.6 };
 
-  private waypoints: { x: number; z: number }[] = [];
+  private waypoints: { x: number; z: number; pauseSec?: number; isGrab?: boolean; stareYaw?: number }[] = [];
   private wpIndex = 0;
+  private pauseTimer = 0;
   private grabTimer = 0;
   private reachT = 0;
   private walkDist = 0;
@@ -63,13 +64,17 @@ export class CustomerRig {
   private headYaw = 0;
   private headPitch = 0;
   private bodyYaw = 0;
+  private headSnapTimer = 0;
+  private counterX = 0;
   private readonly scratchCol = { x: 0, z: 0 };
 
   onDoorCross?: () => void;
-  onArrivedAtCounter?: () => void;
+  onBathroomDoorCross?: () => void;
+  onArrivedAtCounter?: (rig: CustomerRig) => void;
   onEnteredCarToLeave?: () => void;
   private doorTriggeredIn = false;
   private doorTriggeredOut = false;
+  private bathDoorTriggered = false;
 
   constructor(scene: THREE.Scene) {
     this.group.userData.interactId = 'customer';
@@ -139,7 +144,6 @@ export class CustomerRig {
     this.torsoGroup.add(this.lapelGroup);
     this.pelvisGroup.add(this.torsoGroup);
 
-    // Head
     this.headGroup.position.set(0, 0.52, 0);
     this.torsoGroup.add(this.headGroup);
 
@@ -203,7 +207,6 @@ export class CustomerRig {
     this.glassesGroup.add(gL, gR, bridge);
     this.headGroup.add(this.glassesGroup);
 
-    // Legs
     const buildLeg = (
       hipPivot: THREE.Group,
       kneePivot: THREE.Group,
@@ -248,7 +251,6 @@ export class CustomerRig {
     );
     this.carriedItemMesh.visible = false;
 
-    // Arms
     const buildArm = (
       shoulderPivot: THREE.Group,
       elbowPivot: THREE.Group,
@@ -299,7 +301,6 @@ export class CustomerRig {
     buildArm(this.shoulderL, this.elbowL, -0.28, false);
     buildArm(this.shoulderR, this.elbowR, 0.28, true);
 
-    // Cash & Item placed on counter
     this.cashMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(0.15, 0.075),
       new THREE.MeshStandardMaterial({ color: '#708c69', side: THREE.DoubleSide }),
@@ -352,7 +353,6 @@ export class CustomerRig {
     }
     scene.add(this.footprintsGroup);
 
-    // Camera-only second shadow figure (layer 1: invisible to player, visible on CCTV)
     this.camShadowFigure = new THREE.Group();
     const shadowMat = new THREE.MeshBasicMaterial({ color: '#050709' });
     const sTorso = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 1.35, 6, 10), shadowMat);
@@ -369,14 +369,21 @@ export class CustomerRig {
     this.setCustomer(null);
   }
 
-  setCustomer(profile: CustomerProfile | null): void {
+  hasMirrorAnomaly(): boolean {
+    return this.activeProfile?.tells.some((t) => t.id === 'mirror_anomaly') ?? false;
+  }
+
+  setCustomer(profile: CustomerProfile | null, carSpot?: { x: number; z: number }): void {
     this.activeProfile = profile;
+    if (carSpot) this.carSpot = { ...carSpot };
     this.footprintsGroup.visible = false;
     this.breathGroup.visible = false;
     this.extraFingerMesh.visible = false;
     this.carriedItemMesh.visible = false;
     this.counterItemMesh.visible = false;
     this.cashMesh.visible = false;
+    this.headSnapTimer = 0;
+    this.pauseTimer = 0;
 
     if (!profile) {
       this.phase = 'idle_none';
@@ -390,6 +397,7 @@ export class CustomerRig {
     this.walkDist = 0;
     this.doorTriggeredIn = false;
     this.doorTriggeredOut = false;
+    this.bathDoorTriggered = false;
 
     this.bodyMat.color.set(profile.coatColor);
     this.headMat.color.set(profile.skinColor);
@@ -458,10 +466,10 @@ export class CustomerRig {
     this.camShadowFigure.visible = hasTell('cam_silhouette_shift');
 
     const eyeMat = this.eyeLeft.material as THREE.MeshBasicMaterial;
-    if (hasTell('no_blink')) {
-      eyeMat.color.set('#f5f7fa');
-      this.eyeLeft.scale.setScalar(1.35);
-      this.eyeRight.scale.setScalar(1.35);
+    if (hasTell('no_blink') || profile.isMonster) {
+      eyeMat.color.set(hasTell('no_blink') ? '#f5f7fa' : '#ffcf9c');
+      this.eyeLeft.scale.setScalar(hasTell('no_blink') ? 1.35 : 1.1);
+      this.eyeRight.scale.setScalar(hasTell('no_blink') ? 1.35 : 1.1);
     } else {
       eyeMat.color.set('#141414');
       this.eyeLeft.scale.setScalar(1);
@@ -472,29 +480,66 @@ export class CustomerRig {
     cashMat.color.set(hasTell('wrong_currency') ? '#9e4c4c' : '#708c69');
   }
 
-  beginStoreEntry(carX: number, carZ: number, shelfIndex: number): void {
-    this.phase = 'walking_to_shelf';
+  beginStoreEntry(slotIndex: number, counterOffsetX = 0): void {
+    this.counterX = counterOffsetX;
+    this.phase = 'wandering';
     this.group.visible = true;
-    this.group.position.set(carX, 0, carZ + 1.3);
+    this.group.position.set(this.carSpot.x, 0, this.carSpot.z + 1.3);
     this.bodyYaw = 0;
     this.group.rotation.y = 0;
 
-    // Collision-free shopping waypoints around the aisles
-    const shelfSpot =
-      shelfIndex % 2 === 0
-        ? { x: -3.2, z: -1.4 } // Left snacks aisle
-        : { x: 4.9, z: -0.8 }; // Right beverage cooler / aisle
+    const wps: { x: number; z: number; pauseSec?: number; isGrab?: boolean; stareYaw?: number }[] = [];
+    const isMonster = this.activeProfile?.isMonster ?? false;
 
-    this.waypoints = [
-      { x: 0, z: -6.8 },
-      { x: 0, z: -4.2 },
-      { x: shelfSpot.x, z: -4.0 },
-      shelfSpot,
-    ];
+    // Monsters sometimes linger outside by the pumps staring through the glass
+    if (isMonster && Math.random() < 0.55) {
+      wps.push({ x: -1.8, z: -7.5, pauseSec: 2.6, stareYaw: 0 });
+    }
+
+    // Enter front door
+    wps.push({ x: 0, z: -6.8 });
+    wps.push({ x: 0, z: -4.2 });
+
+    // Optional bathroom visit
+    if (slotIndex % 2 === 1 || Math.random() < 0.45) {
+      wps.push({ x: 3.4, z: -4.0 });
+      wps.push({ x: 3.4, z: 5.2 });
+      wps.push({ x: 3.4, z: 7.4 });
+      wps.push({ x: 2.2, z: 9.2, pauseSec: 3.0 }); // Linger in bathroom
+      wps.push({ x: 3.4, z: 7.4 });
+      wps.push({ x: 3.4, z: 4.8 });
+    }
+
+    // Spooky wall/storage-door stare for monsters
+    if (isMonster && Math.random() < 0.65) {
+      wps.push({ x: 5.9, z: 5.4, pauseSec: 2.6, stareYaw: 0 });
+    }
+
+    // Browse a shelf or cooler & grab item
+    if (slotIndex % 2 === 0) {
+      wps.push({ x: -2.4, z: -3.8 });
+      wps.push({ x: -2.8, z: -1.2, pauseSec: 1.5 });
+      wps.push({ x: -3.2, z: -1.2, isGrab: true });
+    } else {
+      wps.push({ x: 5.6, z: -3.8 });
+      wps.push({ x: 6.0, z: -0.8, pauseSec: 1.5 });
+      wps.push({ x: 6.2, z: -0.8, isGrab: true });
+    }
+
+    this.waypoints = wps;
     this.wpIndex = 0;
   }
 
-  startLeaving(carX: number, carZ: number): void {
+  promoteToCounterCenter(): void {
+    this.counterX = 0;
+    if (this.phase === 'at_counter') {
+      this.phase = 'walking_to_counter';
+      this.waypoints = [{ x: 0, z: 1.55 }];
+      this.wpIndex = 0;
+    }
+  }
+
+  startLeaving(): void {
     if (!this.activeProfile) return;
     this.phase = 'leaving_to_car';
     this.counterItemMesh.visible = false;
@@ -503,7 +548,7 @@ export class CustomerRig {
     this.waypoints = [
       { x: 0, z: -4.2 },
       { x: 0, z: -6.8 },
-      { x: carX, z: carZ + 1.3 },
+      { x: this.carSpot.x, z: this.carSpot.z + 1.3 },
     ];
     this.wpIndex = 0;
   }
@@ -513,67 +558,94 @@ export class CustomerRig {
     const damp = 1 - Math.exp(-9 * dt);
     let moving = false;
 
+    // Periodic 180-deg head snap for monsters while wandering
+    if (this.activeProfile.isMonster && this.phase === 'wandering') {
+      if (this.headSnapTimer > 0) {
+        this.headSnapTimer -= dt;
+      } else if (Math.random() < dt * 0.22) {
+        this.headSnapTimer = 0.85;
+      }
+    } else {
+      this.headSnapTimer = 0;
+    }
+
     if (
-      this.phase === 'walking_to_shelf' ||
+      this.phase === 'wandering' ||
       this.phase === 'walking_to_counter' ||
       this.phase === 'leaving_to_car'
     ) {
-      const target = this.waypoints[this.wpIndex];
-      if (target) {
-        const dx = target.x - this.group.position.x;
-        const dz = target.z - this.group.position.z;
-        const dist = Math.hypot(dx, dz);
+      if (this.pauseTimer > 0) {
+        this.pauseTimer -= dt;
+      } else {
+        const target = this.waypoints[this.wpIndex];
+        if (target) {
+          const dx = target.x - this.group.position.x;
+          const dz = target.z - this.group.position.z;
+          const dist = Math.hypot(dx, dz);
 
-        if (dist < 0.22) {
-          this.wpIndex++;
-          if (this.wpIndex >= this.waypoints.length) {
-            if (this.phase === 'walking_to_shelf') {
+          if (dist < 0.24) {
+            if (target.pauseSec && target.pauseSec > 0) {
+              this.pauseTimer = target.pauseSec;
+              if (target.stareYaw !== undefined) {
+                this.bodyYaw = target.stareYaw;
+                this.group.rotation.y = this.bodyYaw;
+              }
+              target.pauseSec = 0;
+            } else if (target.isGrab) {
               this.phase = 'grabbing_item';
               this.grabTimer = 0;
-            } else if (this.phase === 'walking_to_counter') {
-              this.phase = 'at_counter';
-              this.reachT = 0;
-              this.onArrivedAtCounter?.();
-            } else if (this.phase === 'leaving_to_car') {
-              this.phase = 'driving_out';
-              this.group.visible = false;
-              this.onEnteredCarToLeave?.();
+            } else {
+              this.wpIndex++;
+              if (this.wpIndex >= this.waypoints.length) {
+                if (this.phase === 'walking_to_counter') {
+                  this.phase = 'at_counter';
+                  this.reachT = 0;
+                  this.onArrivedAtCounter?.(this);
+                } else if (this.phase === 'leaving_to_car') {
+                  this.phase = 'driving_out';
+                  this.group.visible = false;
+                  this.onEnteredCarToLeave?.();
+                }
+              }
             }
-          }
-        } else {
-          moving = true;
-          const speed = 2.25;
-          const step = Math.min(dist, speed * dt);
-          const nx = this.group.position.x + (dx / dist) * step;
-          const nz = this.group.position.z + (dz / dist) * step;
-
-          // Solid NPC collision against store obstacles (only inside store)
-          if (nz > -5.5 && nz < 6.0) {
-            fps.resolveCircleCollision(nx, nz, 0.34, this.scratchCol, false);
-            this.group.position.x = this.scratchCol.x;
-            this.group.position.z = this.scratchCol.z;
           } else {
-            this.group.position.x = nx;
-            this.group.position.z = nz;
-          }
+            moving = true;
+            const speed = 2.25;
+            const step = Math.min(dist, speed * dt);
+            const nx = this.group.position.x + (dx / dist) * step;
+            const nz = this.group.position.z + (dz / dist) * step;
 
-          const targetBodyYaw = Math.atan2(dx, dz);
-          let diff = targetBodyYaw - this.bodyYaw;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          this.bodyYaw += diff * Math.min(1, dt * 8);
-          this.group.rotation.y = this.bodyYaw;
+            if (nz > -5.5 && nz < 11.4) {
+              fps.resolveCircleCollision(nx, nz, 0.32, this.scratchCol, false);
+              this.group.position.x = this.scratchCol.x;
+              this.group.position.z = this.scratchCol.z;
+            } else {
+              this.group.position.x = nx;
+              this.group.position.z = nz;
+            }
 
-          if (!this.doorTriggeredIn && this.phase === 'walking_to_shelf' && this.group.position.z > -6.5) {
-            this.doorTriggeredIn = true;
-            this.onDoorCross?.();
-          }
-          if (!this.doorTriggeredOut && this.phase === 'leaving_to_car' && this.group.position.z < -5.2) {
-            this.doorTriggeredOut = true;
-            this.onDoorCross?.();
-          }
+            const targetBodyYaw = Math.atan2(dx, dz);
+            let diff = targetBodyYaw - this.bodyYaw;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            this.bodyYaw += diff * Math.min(1, dt * 8);
+            this.group.rotation.y = this.bodyYaw;
 
-          this.walkDist += step;
+            if (!this.doorTriggeredIn && this.phase === 'wandering' && this.group.position.z > -6.5) {
+              this.doorTriggeredIn = true;
+              this.onDoorCross?.();
+            }
+            if (!this.bathDoorTriggered && this.group.position.z > 6.3 && this.group.position.x < 4.7) {
+              this.bathDoorTriggered = true;
+              this.onBathroomDoorCross?.();
+            }
+            if (!this.doorTriggeredOut && this.phase === 'leaving_to_car' && this.group.position.z < -5.2) {
+              this.doorTriggeredOut = true;
+              this.onDoorCross?.();
+            }
+
+            this.walkDist += step;
+          }
         }
       }
     } else if (this.phase === 'grabbing_item') {
@@ -581,19 +653,16 @@ export class CustomerRig {
       const reachCurve = Math.sin(Math.min(1, this.grabTimer / 1.1) * Math.PI);
       this.shoulderR.rotation.x += (-1.25 * reachCurve - this.shoulderR.rotation.x) * damp;
       this.elbowR.rotation.x += (-0.3 * reachCurve - this.elbowR.rotation.x) * damp;
-      if (this.grabTimer > 0.55) {
-        this.carriedItemMesh.visible = true;
-      }
+      if (this.grabTimer > 0.55) this.carriedItemMesh.visible = true;
       if (this.grabTimer >= 1.15) {
         this.phase = 'walking_to_counter';
         this.waypoints = [
-          { x: this.group.position.x > 0 ? 2.2 : -2.2, z: 0.4 },
-          { x: 0, z: 1.45 },
+          { x: this.group.position.x > 0 ? 2.2 : -2.2, z: 0.8 },
+          { x: this.counterX, z: 1.55 },
         ];
         this.wpIndex = 0;
       }
     } else if (this.phase === 'at_counter') {
-      // Smoothly face the counter (+Z)
       let diff = 0 - this.bodyYaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
@@ -632,9 +701,11 @@ export class CustomerRig {
       this.ankleR.rotation.x += (swing * 0.25 - this.ankleR.rotation.x) * damp;
 
       this.shoulderL.rotation.x += (-swing * 0.55 - this.shoulderL.rotation.x) * damp;
-      this.shoulderR.rotation.x += ((this.carriedItemMesh.visible ? -0.65 : swing * 0.55) - this.shoulderR.rotation.x) * damp;
+      this.shoulderR.rotation.x +=
+        ((this.carriedItemMesh.visible ? -0.65 : swing * 0.55) - this.shoulderR.rotation.x) * damp;
       this.elbowL.rotation.x += (-0.28 - this.elbowL.rotation.x) * damp;
-      this.elbowR.rotation.x += ((this.carriedItemMesh.visible ? -0.75 : -0.28) - this.elbowR.rotation.x) * damp;
+      this.elbowR.rotation.x +=
+        ((this.carriedItemMesh.visible ? -0.75 : -0.28) - this.elbowR.rotation.x) * damp;
       this.pelvisGroup.position.y = 0.86 + Math.abs(Math.cos(walkPhase)) * 0.032;
       this.torsoGroup.rotation.y = Math.sin(walkPhase) * 0.045;
     } else if (this.phase !== 'grabbing_item') {
@@ -646,17 +717,20 @@ export class CustomerRig {
       this.ankleR.rotation.x += (0 - this.ankleR.rotation.x) * damp;
     }
 
-    // Smooth head tracking toward player
+    // Head tracking / 180-deg monster snap
     let targetYaw = 0;
     let targetPitch = 0;
-    if (this.phase === 'at_counter') {
+    if (this.headSnapTimer > 0) {
+      targetYaw = Math.PI;
+    } else if (this.phase === 'at_counter') {
       const dx = playerPos.x - this.group.position.x;
       const dz = playerPos.z - this.group.position.z;
       const dy = playerPos.y - 1.65;
       targetYaw = Math.max(-0.55, Math.min(0.55, Math.atan2(dx, Math.max(0.5, dz))));
       targetPitch = Math.max(-0.25, Math.min(0.25, -dy * 0.2));
     }
-    this.headYaw += (targetYaw - this.headYaw) * Math.min(1, dt * 6);
+    const headRate = this.headSnapTimer > 0 ? 28 : 6;
+    this.headYaw += (targetYaw - this.headYaw) * Math.min(1, dt * headRate);
     this.headPitch += (targetPitch - this.headPitch) * Math.min(1, dt * 6);
     this.headGroup.rotation.y = this.headYaw;
     this.headGroup.rotation.x = this.headPitch;
