@@ -17,21 +17,32 @@ export interface SlotTrafficState {
   phase: SlotTrafficPhase;
   timer: number;
   takesGas: boolean;
+  pumpIndex: number | null;
   onReadyForStore?: () => void;
 }
 
+type GasStationWithPumps = GasStationScene & {
+  pumpSpots?: { x: number; z: number }[];
+};
+
 /**
- * Coordinates vehicle entry, pump usage, stall reservation, door-to-driver
- * synchronization, and exit ordering so cars never overlap or block each other.
+ * Coordinates vehicle entry, multi-pump fueling, stall reservation, door-to-driver
+ * synchronization, and exit ordering so cars never overlap or deadlock.
  */
 export class TrafficManager {
-  private readonly gasStation: GasStationScene;
+  private readonly gasStation: GasStationWithPumps;
   private readonly slots: SlotTrafficState[] = [];
+  private readonly pumpCount: number;
+  private readonly pumpOwners: (number | null)[];
   private entryCooldown = 0;
   private exitCooldown = 0;
 
   constructor(gasStation: GasStationScene) {
-    this.gasStation = gasStation;
+    this.gasStation = gasStation as GasStationWithPumps;
+    const rawPumps = this.gasStation.pumpSpots;
+    this.pumpCount = rawPumps && rawPumps.length > 0 ? rawPumps.length : Math.max(2, gasStation.carSpots.length);
+    this.pumpOwners = new Array<number | null>(this.pumpCount).fill(null);
+
     for (let i = 0; i < gasStation.carSpots.length; i++) {
       this.slots.push({
         slot: i,
@@ -39,6 +50,7 @@ export class TrafficManager {
         phase: 'empty',
         timer: 0,
         takesGas: false,
+        pumpIndex: null,
       });
     }
   }
@@ -46,10 +58,12 @@ export class TrafficManager {
   reset(): void {
     this.entryCooldown = 0;
     this.exitCooldown = 0;
+    this.pumpOwners.fill(null);
     for (const s of this.slots) {
       s.phase = 'empty';
       s.timer = 0;
       s.takesGas = false;
+      s.pumpIndex = null;
       s.onReadyForStore = undefined;
     }
   }
@@ -78,18 +92,26 @@ export class TrafficManager {
     const st = this.slots[slot];
     if (!st) return;
 
-    // Any slot can fuel at an available pump before parking or exiting.
-    const pumpBusy = this.slots.some((other) => other.takesGas && other.phase === 'driving_in');
-    const takesGas = preferGas && !pumpBusy;
+    // Support multiple concurrent gas pumps (gasStation.pumpSpots or carSpots fallback).
+    const freePumpIdx = this.pumpOwners.findIndex((owner) => owner === null);
+    const takesGas = preferGas && freePumpIdx !== -1;
 
     st.phase = 'driving_in';
     st.timer = 0;
     st.takesGas = takesGas;
+    st.pumpIndex = takesGas ? freePumpIdx : null;
+    if (takesGas) {
+      this.pumpOwners[freePumpIdx] = slot;
+    }
     st.onReadyForStore = onReadyForStore;
-    this.entryCooldown = 1.8;
+    this.entryCooldown = 1.6;
 
     this.gasStation.setCarDriverVisible(slot, true);
     this.gasStation.startCarDriveIn(slot, variant, color, takesGas, () => {
+      if (st.pumpIndex !== null) {
+        this.pumpOwners[st.pumpIndex] = null;
+        st.pumpIndex = null;
+      }
       st.takesGas = false;
       st.phase = 'door_opening_in';
       st.timer = 0.45;
