@@ -1,0 +1,470 @@
+import * as THREE from 'three';
+import { CustomerRig } from './engine/customerRig.js';
+import { FpsController } from './engine/fpsController.js';
+import { buildGasStationScene } from './engine/gasStation.js';
+import { createEngineRenderer } from './engine/renderer.js';
+import {
+  formatClock,
+  GraveShiftSession,
+  loadSave,
+  writeSave,
+} from './game/simulation.js';
+import type { NightNumber } from './game/types.js';
+
+type AppScreen = 'loading' | 'title' | 'howto' | 'settings' | 'playing' | 'result';
+
+function bootstrap(): void {
+  const container = document.getElementById('app')!;
+  const aspect =
+    (container.clientWidth || window.innerWidth) /
+    Math.max(1, container.clientHeight || window.innerHeight);
+
+  const fps = new FpsController(aspect);
+  const { renderer, scene, updatePerf } = createEngineRenderer(container, fps.camera);
+  const gasStation = buildGasStationScene(scene, fps);
+  const customerRig = new CustomerRig(scene);
+  gasStation.interactables.push(customerRig.group);
+
+  // UI elements
+  const crtOverlay = document.getElementById('crt-overlay')!;
+  const vhsLoader = document.getElementById('vhs-loader')!;
+  const vhsStatus = document.getElementById('vhs-status')!;
+  const vhsBarFill = document.getElementById('vhs-bar-fill')!;
+  const titleScreen = document.getElementById('title-screen')!;
+  const howtoScreen = document.getElementById('howto-screen')!;
+  const settingsScreen = document.getElementById('settings-screen')!;
+  const resultScreen = document.getElementById('result-screen')!;
+  const hud = document.getElementById('hud')!;
+
+  const btnClockIn = document.getElementById('btn-clock-in')!;
+  const btnContinue = document.getElementById('btn-continue') as HTMLButtonElement;
+  const btnHowto = document.getElementById('btn-howto')!;
+  const btnSettings = document.getElementById('btn-settings')!;
+  const btnHowtoClose = document.getElementById('btn-howto-close')!;
+  const btnSettingsResume = document.getElementById('btn-settings-resume')!;
+  const btnSettingsQuit = document.getElementById('btn-settings-quit')!;
+  const optCrt = document.getElementById('opt-crt') as HTMLInputElement;
+  const optSens = document.getElementById('opt-sens') as HTMLInputElement;
+
+  const hudNight = document.getElementById('hud-night')!;
+  const hudClock = document.getElementById('hud-clock')!;
+  const hudPay = document.getElementById('hud-pay')!;
+  const barSan = document.getElementById('bar-san')!;
+  const barRep = document.getElementById('bar-rep')!;
+  const barLaw = document.getElementById('bar-law')!;
+  const valSan = document.getElementById('val-san')!;
+  const valRep = document.getElementById('val-rep')!;
+  const valLaw = document.getElementById('val-law')!;
+  const radioBanner = document.getElementById('hud-radio-banner')!;
+  const hudPrompt = document.getElementById('hud-prompt')!;
+  const holdActions = document.getElementById('hold-actions')!;
+  const holdServeFill = document.getElementById('hold-serve-fill')!;
+  const holdRefuseFill = document.getElementById('hold-refuse-fill')!;
+  const holdSheriffFill = document.getElementById('hold-sheriff-fill')!;
+
+  const dialogueModal = document.getElementById('dialogue-modal')!;
+  const dlgSpeaker = document.getElementById('dlg-speaker')!;
+  const dlgText = document.getElementById('dlg-text')!;
+  const dlgOptions = document.getElementById('dlg-options')!;
+  const dlgClose = document.getElementById('dlg-close')!;
+
+  const logbookModal = document.getElementById('logbook-modal')!;
+  const logContent = document.getElementById('log-content')!;
+  const logClose = document.getElementById('log-close')!;
+
+  const resTitle = document.getElementById('res-title')!;
+  const resBody = document.getElementById('res-body')!;
+  const resStats = document.getElementById('res-stats')!;
+  const resPrimary = document.getElementById('res-primary')!;
+  const resSecondary = document.getElementById('res-secondary')!;
+
+  let screen: AppScreen = 'loading';
+  let settingsReturnScreen: AppScreen = 'title';
+  let session: GraveShiftSession | null = null;
+  let saveState = loadSave();
+
+  const keys = new Set<string>();
+  let holdServe = 0;
+  let holdRefuse = 0;
+  let holdSheriff = 0;
+  let radioTimer = 0;
+  let currentTargetId: string | null = null;
+
+  const refreshTitleButtons = (): void => {
+    saveState = loadSave();
+    btnContinue.disabled = saveState.unlockedNight <= 1;
+    btnContinue.textContent =
+      saveState.unlockedNight > 1 ? `CONTINUE (NIGHT ${saveState.unlockedNight})` : 'CONTINUE';
+  };
+
+  const setScreen = (next: AppScreen): void => {
+    screen = next;
+    vhsLoader.classList.toggle('hidden', next !== 'loading');
+    titleScreen.classList.toggle('hidden', next !== 'title');
+    howtoScreen.classList.toggle('hidden', next !== 'howto');
+    settingsScreen.classList.toggle('hidden', next !== 'settings');
+    resultScreen.classList.toggle('hidden', next !== 'result');
+    hud.classList.toggle('hidden', next !== 'playing');
+
+    if (next !== 'playing') {
+      dialogueModal.classList.add('hidden');
+      logbookModal.classList.add('hidden');
+      if (document.pointerLockElement === renderer.domElement) {
+        document.exitPointerLock();
+      }
+    }
+    if (next === 'title') refreshTitleButtons();
+  };
+
+  const showRadioBanner = (text: string, duration = 7.5): void => {
+    radioBanner.textContent = text;
+    radioBanner.classList.remove('hidden');
+    radioTimer = duration;
+  };
+
+  const syncHud = (): void => {
+    if (!session) return;
+    hudNight.textContent = `NIGHT ${session.night} · ${session.config.dateLabel}`;
+    hudClock.textContent = formatClock(session.clockMin);
+    hudPay.textContent = `$${session.pay.toFixed(2)} · SHERIFF CALLS: ${session.sheriffCallsLeft}`;
+    barSan.style.width = `${session.san}%`;
+    barRep.style.width = `${session.rep}%`;
+    barLaw.style.width = `${session.law}%`;
+    valSan.textContent = String(session.san);
+    valRep.textContent = String(session.rep);
+    valLaw.textContent = String(session.law);
+    holdActions.classList.toggle('hidden', !session.currentCustomer);
+  };
+
+  const startNight = (night: NightNumber): void => {
+    session = new GraveShiftSession(night);
+    fps.resetPosition();
+    customerRig.setCustomer(session.currentCustomer);
+    holdServe = 0;
+    holdRefuse = 0;
+    holdSheriff = 0;
+    syncHud();
+    showRadioBanner(session.config.radioBroadcast, 8.5);
+    setScreen('playing');
+    renderer.domElement.requestPointerLock();
+  };
+
+  const openModal = (which: 'dialogue' | 'logbook'): void => {
+    if (document.pointerLockElement === renderer.domElement) {
+      document.exitPointerLock();
+    }
+    if (which === 'dialogue') {
+      dialogueModal.classList.remove('hidden');
+    } else {
+      logContent.innerHTML = (session?.logbook ?? [])
+        .map((e) => `<div class="log-entry"><strong>[${e.timeLabel}]</strong> ${e.text}</div>`)
+        .join('');
+      logbookModal.classList.remove('hidden');
+    }
+  };
+
+  const closeModals = (): void => {
+    dialogueModal.classList.add('hidden');
+    logbookModal.classList.add('hidden');
+    if (screen === 'playing') {
+      renderer.domElement.requestPointerLock();
+    }
+  };
+
+  const openCustomerDialogue = (): void => {
+    if (!session || !session.currentCustomer) return;
+    const c = session.currentCustomer;
+    dlgSpeaker.textContent = `${c.name.toUpperCase()} (${c.archetype})`;
+    dlgText.textContent = c.greeting;
+    dlgOptions.innerHTML = '';
+
+    const addOption = (label: string, reply: string, logNote: string): void => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = label;
+      btn.addEventListener('click', () => {
+        if (!session) return;
+        session.applyActionCost();
+        session.addLog(logNote);
+        dlgText.textContent = `"${reply}"`;
+        syncHud();
+      });
+      dlgOptions.appendChild(btn);
+    };
+
+    addOption('Ask: How is the night going?', c.dialogue.smallTalk, `Asked ${c.name} small talk.`);
+    addOption('Ask: Where are you headed?', c.dialogue.destination, `Asked ${c.name} destination: "${c.dialogue.destination}"`);
+    addOption('Ask: What year / who is President?', c.dialogue.currentYear, `Asked ${c.name} year/president: "${c.dialogue.currentYear}"`);
+    addOption(
+      'Inspect item & cash on counter',
+      `Item: ${c.itemName} ($${c.itemPrice.toFixed(2)}). Cash: ${c.cashNote}`,
+      `Inspected ${c.name}'s cash: ${c.cashNote}`,
+    );
+
+    if (c.dialogue.behindCounterRequest) {
+      addOption(
+        'Ask why they want behind the counter',
+        c.dialogue.behindCounterRequest,
+        'The Gentleman insisted on coming behind the counter.',
+      );
+    }
+
+    openModal('dialogue');
+  };
+
+  const inspectObject = (id: string): void => {
+    if (!session) return;
+    const c = session.currentCustomer;
+    if (id === 'customer') {
+      openCustomerDialogue();
+      return;
+    }
+    if (id === 'register') {
+      if (!c) {
+        showRadioBanner('Register drawer is closed. Waiting for the next visitor.', 3);
+      } else {
+        session.applyActionCost();
+        const note = `Register check — ${c.itemName} ($${c.itemPrice.toFixed(2)}). ${c.cashNote}`;
+        session.addLog(note);
+        showRadioBanner(note, 5.5);
+        syncHud();
+      }
+      return;
+    }
+    if (id === 'monitors') {
+      session.applyActionCost();
+      const camTell = c?.tells.find((t) => t.category === 'cam');
+      const msg = camTell
+        ? `CCTV ALERT: ${camTell.description}`
+        : 'CCTV Feed: Counter camera looks normal.';
+      session.addLog(msg);
+      showRadioBanner(msg, 5.5);
+      syncHud();
+      return;
+    }
+    if (id === 'mirror') {
+      const mTell = c?.tells.find((t) => t.id === 'mirror_anomaly');
+      const msg = mTell
+        ? 'SHOPTIFT MIRROR: Reflection is missing or distorted!'
+        : 'Shoplift Mirror: Reflection matches the visitor.';
+      session.addLog(msg);
+      showRadioBanner(msg, 4.5);
+      return;
+    }
+    if (id === 'radio') {
+      showRadioBanner(session.config.radioBroadcast, 7.5);
+      return;
+    }
+    if (id === 'phone') {
+      if (!c) {
+        showRadioBanner('Dial tone… only call Deputy Vance if a visitor is at the counter.', 3.5);
+      } else {
+        handleDecision('sheriff');
+      }
+    }
+  };
+
+  const handleDecision = (action: 'serve' | 'refuse' | 'sheriff'): void => {
+    if (!session || session.ended) return;
+    const res = session.resolveCustomer(action);
+    showRadioBanner(res.outcomeText, 5.5);
+
+    if (res.shiftFailed) {
+      resTitle.textContent = 'SHIFT TERMINATED';
+      resBody.textContent = res.failReason ?? 'You did not survive the shift.';
+      resStats.innerHTML = `Night ${session.night} · Clock: ${formatClock(session.clockMin)}<br>SAN ${session.san} · REP ${session.rep} · LAW ${session.law}`;
+      resPrimary.textContent = `RETRY NIGHT ${session.night}`;
+      resPrimary.onclick = () => startNight(session!.night);
+      setScreen('result');
+      return;
+    }
+
+    if (res.shiftWon) {
+      const nextNight = Math.min(5, session.night + 1) as NightNumber;
+      writeSave({
+        unlockedNight: Math.max(saveState.unlockedNight, nextNight) as NightNumber,
+        totalPay: Math.round((saveState.totalPay + session.pay) * 100) / 100,
+      });
+
+      const isFinal = session.night === 5;
+      resTitle.textContent = isFinal ? 'ALL 5 NIGHTS SURVIVED' : `NIGHT ${session.night} COMPLETE`;
+      resBody.textContent = isFinal
+        ? '6:00 AM. Sunlight breaks over Route 9. You survived Halloween at the Gas-N-Go.'
+        : `6:00 AM. You survived until dawn and earned $${session.pay.toFixed(2)}.`;
+      resStats.innerHTML = `Shift Pay: $${session.pay.toFixed(2)}<br>SAN ${session.san} · REP ${session.rep} · LAW ${session.law}`;
+      resPrimary.textContent = isFinal ? 'PLAY AGAIN (NIGHT 1)' : `CLOCK IN: NIGHT ${nextNight}`;
+      resPrimary.onclick = () => startNight(isFinal ? 1 : nextNight);
+      setScreen('result');
+      return;
+    }
+
+    customerRig.setCustomer(session.currentCustomer);
+    syncHud();
+  };
+
+  // Button bindings
+  btnClockIn.addEventListener('click', () => startNight(1));
+  btnContinue.addEventListener('click', () => startNight(saveState.unlockedNight));
+  btnHowto.addEventListener('click', () => setScreen('howto'));
+  btnHowtoClose.addEventListener('click', () => setScreen('title'));
+  btnSettings.addEventListener('click', () => {
+    settingsReturnScreen = 'title';
+    btnSettingsQuit.classList.add('hidden');
+    setScreen('settings');
+  });
+  btnSettingsResume.addEventListener('click', () => {
+    setScreen(settingsReturnScreen);
+    if (settingsReturnScreen === 'playing') renderer.domElement.requestPointerLock();
+  });
+  btnSettingsQuit.addEventListener('click', () => setScreen('title'));
+  resSecondary.addEventListener('click', () => setScreen('title'));
+
+  optCrt.addEventListener('change', () => {
+    crtOverlay.classList.toggle('crt-active', optCrt.checked);
+  });
+  optSens.addEventListener('input', () => {
+    fps.sensitivity = Number(optSens.value);
+  });
+
+  dlgClose.addEventListener('click', closeModals);
+  logClose.addEventListener('click', closeModals);
+
+  // Input listeners
+  window.addEventListener('keydown', (e) => {
+    keys.add(e.code);
+    if (screen !== 'playing') return;
+
+    if (e.code === 'Tab') {
+      e.preventDefault();
+      if (logbookModal.classList.contains('hidden')) openModal('logbook');
+      else closeModals();
+    } else if (e.code === 'KeyP') {
+      settingsReturnScreen = 'playing';
+      btnSettingsQuit.classList.remove('hidden');
+      setScreen('settings');
+    } else if (e.code === 'KeyE') {
+      if (!dialogueModal.classList.contains('hidden') || !logbookModal.classList.contains('hidden')) {
+        closeModals();
+      } else if (currentTargetId) {
+        inspectObject(currentTargetId);
+      }
+    }
+  });
+
+  window.addEventListener('keyup', (e) => keys.delete(e.code));
+
+  window.addEventListener('mousemove', (e) => {
+    if (screen === 'playing' && document.pointerLockElement === renderer.domElement) {
+      fps.addLookDelta(e.movementX, e.movementY);
+    }
+  });
+
+  renderer.domElement.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || screen !== 'playing') return;
+    if (document.pointerLockElement !== renderer.domElement) {
+      if (dialogueModal.classList.contains('hidden') && logbookModal.classList.contains('hidden')) {
+        renderer.domElement.requestPointerLock();
+      }
+      return;
+    }
+    if (currentTargetId) inspectObject(currentTargetId);
+  });
+
+  // Fast non-blocking VHS loading card (no main-thread freeze)
+  const loadStart = performance.now();
+  const loadDurationMs = 950;
+  let prevTime = performance.now() * 0.001;
+  let elapsed = 0;
+
+  const loop = (): void => {
+    requestAnimationFrame(loop);
+
+    const frameStart = performance.now();
+    const nowSec = frameStart * 0.001;
+    const dt = Math.min(0.1, Math.max(0.0001, nowSec - prevTime));
+    prevTime = nowSec;
+    elapsed += dt;
+
+    if (screen === 'loading') {
+      const p = Math.min(1, (frameStart - loadStart) / loadDurationMs);
+      vhsBarFill.style.width = `${Math.round(p * 100)}%`;
+      vhsStatus.textContent = p < 0.45 ? 'THREADING TAPE…' : 'CALIBRATING HEADS…';
+      if (p >= 1) {
+        setScreen('title');
+      }
+    }
+
+    if (screen === 'playing' && session) {
+      const modalOpen =
+        !dialogueModal.classList.contains('hidden') || !logbookModal.classList.contains('hidden');
+
+      if (!modalOpen && document.pointerLockElement === renderer.domElement) {
+        fps.update(dt, keys);
+      }
+
+      if (radioTimer > 0) {
+        radioTimer -= dt;
+        if (radioTimer <= 0) radioBanner.classList.add('hidden');
+      }
+
+      // Raycast interactable
+      currentTargetId = fps.raycastTarget(gasStation.interactables);
+      const labelMap: Record<string, string> = {
+        customer: '[E / Click] Talk to Visitor',
+        register: '[E / Click] Inspect Cash & Item',
+        monitors: '[E / Click] Check CCTV Monitors',
+        mirror: '[E / Click] Check Shoplift Mirror',
+        phone: '[E / Click] Call Sheriff (Wall Phone)',
+        radio: '[E / Click] Replay KXRN 1170 Radio',
+      };
+      if (currentTargetId && labelMap[currentTargetId]) {
+        hudPrompt.textContent = labelMap[currentTargetId]!;
+        hudPrompt.classList.remove('hidden');
+      } else {
+        hudPrompt.classList.add('hidden');
+      }
+
+      // Hold-to-decide actions (0.65 s hold)
+      if (!modalOpen && session.currentCustomer) {
+        const holdRate = dt / 0.65;
+        holdServe = keys.has('KeyF') ? Math.min(1, holdServe + holdRate) : Math.max(0, holdServe - dt * 3);
+        holdRefuse = keys.has('KeyX') ? Math.min(1, holdRefuse + holdRate) : Math.max(0, holdRefuse - dt * 3);
+        holdSheriff = keys.has('KeyC') ? Math.min(1, holdSheriff + holdRate) : Math.max(0, holdSheriff - dt * 3);
+
+        holdServeFill.style.width = `${Math.round(holdServe * 100)}%`;
+        holdRefuseFill.style.width = `${Math.round(holdRefuse * 100)}%`;
+        holdSheriffFill.style.width = `${Math.round(holdSheriff * 100)}%`;
+
+        if (holdServe >= 1) {
+          holdServe = 0;
+          handleDecision('serve');
+        } else if (holdRefuse >= 1) {
+          holdRefuse = 0;
+          handleDecision('refuse');
+        } else if (holdSheriff >= 1) {
+          holdSheriff = 0;
+          handleDecision('sheriff');
+        }
+      }
+    }
+
+    customerRig.update(dt, elapsed);
+    gasStation.update(
+      dt,
+      elapsed,
+      session?.config.weather ?? 'rain',
+      session?.powerOutage ?? false,
+      session?.currentCustomer ?? null,
+    );
+
+    renderer.render(scene, fps.camera);
+    updatePerf(dt, performance.now() - frameStart);
+  };
+
+  // Start on VHS loader
+  void THREE;
+  setScreen('loading');
+  requestAnimationFrame(loop);
+}
+
+bootstrap();
