@@ -15,7 +15,7 @@ const SAVE_KEY = 'grave_shift_3d_save_v1';
 export const NIGHT_CONFIGS: Record<NightNumber, NightConfig> = {
   1: {
     night: 1,
-    dateLabel: 'THU OCT 27 1977',
+    dateLabel: 'TUE OCT 27 2026',
     weather: 'rain',
     customerCount: 5,
     monsterCount: 1,
@@ -25,11 +25,11 @@ export const NIGHT_CONFIGS: Record<NightNumber, NightConfig> = {
     powerOutageChance: 0,
     redHerringRate: 0.2,
     radioBroadcast:
-      'KXRN 1170: Rain across Harlan County tonight. Folks report odd visitors on Route 9 — check the overhead dome mirror and their hands before ringing anyone up.',
+      'KXRN 104.3 FM: Rain across Harlan County tonight. Drivers report strange hitchhikers on Route 9 — check the overhead shoplift mirror and their hands before ringing anyone up.',
   },
   2: {
     night: 2,
-    dateLabel: 'FRI OCT 28 1977',
+    dateLabel: 'WED OCT 28 2026',
     weather: 'clear',
     customerCount: 6,
     monsterCount: 2,
@@ -39,11 +39,11 @@ export const NIGHT_CONFIGS: Record<NightNumber, NightConfig> = {
     powerOutageChance: 0,
     redHerringRate: 0.35,
     radioBroadcast:
-      'KXRN 1170: Clear skies tonight, but Deputy Vance warns some mimics look clean in person. Keep an eye on your counter CCTV monitors for static or double silhouettes.',
+      'KXRN 104.3 FM: Clear skies tonight, but Deputy Vance warns some mimics look normal in person. Check your counter CCTV monitors for static tears or double silhouettes.',
   },
   3: {
     night: 3,
-    dateLabel: 'SAT OCT 29 1977',
+    dateLabel: 'THU OCT 29 2026',
     weather: 'rain',
     customerCount: 7,
     monsterCount: 2,
@@ -53,11 +53,11 @@ export const NIGHT_CONFIGS: Record<NightNumber, NightConfig> = {
     powerOutageChance: 0.15,
     redHerringRate: 0.5,
     radioBroadcast:
-      'KXRN 1170: Heavy rain on Route 9. Ask visitors who is President or what year it is — mimics slip up on dates, though tired mill workers might just grumble.',
+      'KXRN 104.3 FM: Heavy rain on Route 9. Ask visitors what year it is — mimics slip up on dates, though exhausted truckers might just grumble.',
   },
   4: {
     night: 4,
-    dateLabel: 'SUN OCT 30 1977',
+    dateLabel: 'FRI OCT 30 2026',
     weather: 'rain',
     customerCount: 7,
     monsterCount: 2,
@@ -67,11 +67,11 @@ export const NIGHT_CONFIGS: Record<NightNumber, NightConfig> = {
     powerOutageChance: 0.35,
     redHerringRate: 0.55,
     radioBroadcast:
-      'KXRN 1170: Grid brownouts expected along Route 9 tonight. Even regulars like Earl may not be themselves — trust the mirror, shadows, and cameras when the lights drop.',
+      'KXRN 104.3 FM: Grid brownouts expected along Route 9 tonight. Even regulars like Earl may not be themselves — trust the mirror, shadows, and cameras if the LEDs drop.',
   },
   5: {
     night: 5,
-    dateLabel: 'MON OCT 31 1977 (HALLOWEEN)',
+    dateLabel: 'SAT OCT 31 2026 (HALLOWEEN)',
     weather: 'rain',
     customerCount: 6,
     monsterCount: 3,
@@ -81,7 +81,7 @@ export const NIGHT_CONFIGS: Record<NightNumber, NightConfig> = {
     powerOutageChance: 0.4,
     redHerringRate: 0.7,
     radioBroadcast:
-      'KXRN 1170: Halloween night. If a well-dressed Gentleman asks to step behind the counter to warm up, DO NOT LET HIM. Sheriff response is delayed one hour.',
+      'KXRN 104.3 FM: Halloween night. If a well-dressed Gentleman asks to step behind the counter to warm up, DO NOT LET HIM. Sheriff response is delayed one hour.',
   },
 };
 
@@ -138,13 +138,13 @@ const TELL_CATALOG: Record<TellId, CustomerTell> = {
     id: 'wrong_currency',
     category: 'purchase',
     label: 'Wrong Bills',
-    description: 'Crisp bills dated 1994 or smudged with dark ash.',
+    description: 'Faded 1977 bills or smudged counterfeit ink.',
   },
   wrong_year: {
     id: 'wrong_year',
     category: 'talk',
-    label: 'Wrong Year / President',
-    description: 'Claims it is 1968 or names the wrong President.',
+    label: 'Wrong Year',
+    description: 'Claims it is 1998 or 2004 instead of 2026.',
   },
   hollow_answer: {
     id: 'hollow_answer',
@@ -179,11 +179,11 @@ const ARCHETYPES: {
 ];
 
 const ITEMS: { name: string; price: number }[] = [
-  { name: 'Black Coffee & Pack of Matches', price: 0.85 },
-  { name: 'MoonPie & RC Cola', price: 1.15 },
-  { name: 'Road Map (Kentucky) & Gum', price: 1.5 },
-  { name: 'Flashlight Batteries (2-Pack)', price: 2.1 },
-  { name: 'Bologna Sandwich & Soda', price: 1.85 },
+  { name: 'Hot Coffee & Energy Bar', price: 3.49 },
+  { name: 'Iced Tea & Kettle Chips', price: 4.29 },
+  { name: 'USB-C Car Charger & Gum', price: 8.99 },
+  { name: 'AA Batteries (4-Pack)', price: 6.49 },
+  { name: 'Turkey Sub & Cola', price: 7.25 },
 ];
 
 export function loadSave(): SaveState {
@@ -296,32 +296,32 @@ export function generateNightCustomers(night: NightNumber): CustomerProfile[] {
       itemName: item.name,
       itemPrice: item.price,
       cashNote: hasWrongCash
-        ? 'Crisp $5 bill — the serial date reads 1994 and the ink smears damp.'
+        ? 'Faded $10 bill — the serial date reads 1977 and the paper feels damp.'
         : isRedHerring
-          ? 'Crumpled $2 bill and loose nickels, smelling faintly of diesel.'
-          : 'Worn 1974 $5 bill, dry and folded neatly.',
+          ? 'Crumpled $20 bill and loose quarters, smelling faintly of diesel.'
+          : 'Crisp 2024 $20 bill, dry and folded neatly.',
       tells,
       greeting: isBoss
-        ? 'Good evening. Terrible rain out there. Might I step behind the counter to warm my hands by your lamp?'
+        ? 'Good evening. Terrible rain out there. Might I step behind the counter to warm my hands by your register?'
         : isRegularEarl
-          ? 'Evenin’ kid. Same coffee as always. Lights flickering again?'
+          ? 'Evenin’ kid. Same black coffee as always. LEDs flickering again?'
           : isRedHerring
             ? 'Whew… long haul down Route 9. Just ring me up quick, alright?'
             : 'Evening. Just grabbing this and getting back on the road.',
       dialogue: {
         smallTalk: hasHollow
-          ? 'I have been standing by the pumps for hours waiting for the sun to come back.'
+          ? 'I have been standing by the EV chargers for hours waiting for the sun to come back.'
           : isRedHerring
-            ? 'Back hurts, boss is riding me, and my thermos cracked at mile 40.'
+            ? 'Back hurts, dispatch is riding me, and my phone died at mile 40.'
             : 'Just trying to make Pikeville before the fog settles in the hollow.',
         destination: hasHollow
           ? 'Down the road. Past the trees. Where the porch lights stay off.'
           : 'Heading south toward Harlan town, about twenty minutes out.',
         currentYear: hasWrongYear
-          ? 'It’s 1968, isn’t it? President Johnson’s on the radio.'
+          ? 'It’s 1998, isn’t it? Gas is a buck twenty a gallon.'
           : isRedHerring
-            ? 'Lord… 1977, Jimmy Carter, and I’m still broke.'
-            : '1977. Carter’s in the White House.',
+            ? 'Man… 2026 and I’m still working overtime.'
+            : '2026. October 2026.',
         behindCounterRequest: isBoss
           ? 'Come now, don’t be rude. Unlatch the counter gate and let me in.'
           : undefined,
@@ -369,7 +369,7 @@ export class GraveShiftSession {
 
   advanceClock(minutes: number): void {
     this.clockMin = Math.min(480, this.clockMin + minutes);
-    this.pay = Math.round((this.clockMin / 60) * 2.3 * 100) / 100;
+    this.pay = Math.round((this.clockMin / 60) * 14.5 * 100) / 100;
   }
 
   applyActionCost(): void {
@@ -505,7 +505,7 @@ export class GraveShiftSession {
     if (shiftWon) {
       this.ended = true;
       this.clockMin = 480;
-      this.pay = Math.max(this.pay, 18.4);
+      this.pay = Math.max(this.pay, 116.0);
     }
 
     return { outcomeText, shiftFailed: false, shiftWon };
