@@ -21,7 +21,10 @@ function bootstrap(): void {
     Math.max(1, container.clientHeight || window.innerHeight);
 
   const fps = new FpsController(aspect);
-  const { renderer, scene, updatePerf } = createEngineRenderer(container, fps.camera);
+  const { renderer, scene, setBloomEnabled, renderMain, updatePerf } = createEngineRenderer(
+    container,
+    fps.camera,
+  );
   const gasStation = buildGasStationScene(scene, fps);
   const customerRig = new CustomerRig(scene);
   gasStation.interactables.push(customerRig.group);
@@ -46,6 +49,7 @@ function bootstrap(): void {
   const btnSettingsResume = document.getElementById('btn-settings-resume')!;
   const btnSettingsQuit = document.getElementById('btn-settings-quit')!;
   const optCrt = document.getElementById('opt-crt') as HTMLInputElement;
+  const optBloom = document.getElementById('opt-bloom') as HTMLInputElement;
   const optSens = document.getElementById('opt-sens') as HTMLInputElement;
   const optTouch = document.getElementById('opt-touch') as HTMLInputElement;
   const optMute = document.getElementById('opt-mute') as HTMLInputElement;
@@ -428,6 +432,9 @@ function bootstrap(): void {
   optCrt.addEventListener('change', () => {
     crtOverlay.classList.toggle('crt-active', optCrt.checked);
   });
+  optBloom.addEventListener('change', () => {
+    setBloomEnabled(optBloom.checked);
+  });
   optSens.addEventListener('input', () => {
     fps.sensitivity = Number(optSens.value);
   });
@@ -725,7 +732,7 @@ function bootstrap(): void {
       session?.currentCustomer ?? null,
     );
 
-    renderer.render(scene, fps.camera);
+    renderMain();
     updatePerf(dt, performance.now() - frameStart);
   };
 
