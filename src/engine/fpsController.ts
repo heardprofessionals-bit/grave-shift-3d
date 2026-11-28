@@ -9,8 +9,8 @@ export interface ObstacleBox {
 
 export class FpsController {
   readonly camera: THREE.PerspectiveCamera;
-  readonly position = new THREE.Vector3(0, 1.65, 2.2);
-  yaw = 0; // 0 faces -Z (toward customer & storefront)
+  readonly position = new THREE.Vector3(0, 1.65, 4.1);
+  yaw = 0; // 0 faces -Z (toward counter & storefront)
   pitch = 0;
   sensitivity = 1.0;
   isMoving = false;
@@ -19,18 +19,19 @@ export class FpsController {
   private walkBobPhase = 0;
   private walkBobOffset = 0;
 
-  private readonly walkSpeed = 3.4;
+  private readonly walkSpeed = 3.8;
   private readonly playerRadius = 0.35;
-  private readonly roomBounds = { minX: -5.4, maxX: 5.4, minZ: -4.4, maxZ: 4.4 };
+  private readonly roomBounds = { minX: -7.6, maxX: 7.6, minZ: -5.6, maxZ: 6.1 };
   private readonly obstacles: ObstacleBox[] = [];
 
   private readonly forward = new THREE.Vector3();
   private readonly right = new THREE.Vector3();
   private readonly raycaster = new THREE.Raycaster();
   private readonly centerNDC = new THREE.Vector2(0, 0);
+  private readonly scratchPos = { x: 0, z: 0 };
 
   constructor(aspect: number) {
-    this.camera = new THREE.PerspectiveCamera(68, aspect, 0.08, 130);
+    this.camera = new THREE.PerspectiveCamera(68, aspect, 0.08, 150);
     this.camera.rotation.order = 'YXZ';
     this.syncCamera();
   }
@@ -39,10 +40,60 @@ export class FpsController {
     this.obstacles.push({ minX, maxX, minZ, maxZ });
   }
 
+  /**
+   * Shared AABB/circle collision solver used by both the player and NPCs.
+   */
+  resolveCircleCollision(
+    x: number,
+    z: number,
+    radius: number,
+    out: { x: number; z: number },
+    clampToStore = false,
+  ): void {
+    let nx = x;
+    let nz = z;
+    if (clampToStore) {
+      nx = Math.max(this.roomBounds.minX + radius, Math.min(this.roomBounds.maxX - radius, nx));
+      nz = Math.max(this.roomBounds.minZ + radius, Math.min(this.roomBounds.maxZ - radius, nz));
+    }
+
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < this.obstacles.length; i++) {
+        const b = this.obstacles[i]!;
+        const cx = Math.max(b.minX, Math.min(b.maxX, nx));
+        const cz = Math.max(b.minZ, Math.min(b.maxZ, nz));
+        const dx = nx - cx;
+        const dz = nz - cz;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < radius * radius) {
+          if (dSq > 1e-6) {
+            const d = Math.sqrt(dSq);
+            const push = radius - d;
+            nx += (dx / d) * push;
+            nz += (dz / d) * push;
+          } else {
+            const penL = nx - b.minX + radius;
+            const penR = b.maxX - nx + radius;
+            const penB = nz - b.minZ + radius;
+            const penF = b.maxZ - nz + radius;
+            const minP = Math.min(penL, penR, penB, penF);
+            if (minP === penL) nx = b.minX - radius;
+            else if (minP === penR) nx = b.maxX + radius;
+            else if (minP === penB) nz = b.minZ - radius;
+            else nz = b.maxZ + radius;
+          }
+        }
+      }
+    }
+
+    out.x = nx;
+    out.z = nz;
+  }
+
   resetPosition(): void {
-    this.position.set(0, this.baseEyeHeight, 2.1);
+    this.position.set(0, this.baseEyeHeight, 4.1);
     this.yaw = 0;
-    this.pitch = -0.05;
+    this.pitch = -0.04;
     this.walkBobPhase = 0;
     this.walkBobOffset = 0;
     this.isMoving = false;
@@ -82,40 +133,18 @@ export class FpsController {
         mz = (mz / len) * mag * this.walkSpeed * dt;
       }
 
-      let nx = Math.max(
-        this.roomBounds.minX + this.playerRadius,
-        Math.min(this.roomBounds.maxX - this.playerRadius, this.position.x + mx),
+      this.resolveCircleCollision(
+        this.position.x + mx,
+        this.position.z + mz,
+        this.playerRadius,
+        this.scratchPos,
+        true,
       );
-      let nz = Math.max(
-        this.roomBounds.minZ + this.playerRadius,
-        Math.min(this.roomBounds.maxZ - this.playerRadius, this.position.z + mz),
-      );
+      this.position.x = this.scratchPos.x;
+      this.position.z = this.scratchPos.z;
 
-      for (let i = 0; i < this.obstacles.length; i++) {
-        const b = this.obstacles[i]!;
-        const cx = Math.max(b.minX, Math.min(b.maxX, nx));
-        const cz = Math.max(b.minZ, Math.min(b.maxZ, nz));
-        const dx = nx - cx;
-        const dz = nz - cz;
-        const dSq = dx * dx + dz * dz;
-        if (dSq < this.playerRadius * this.playerRadius) {
-          if (dSq > 1e-6) {
-            const d = Math.sqrt(dSq);
-            const push = this.playerRadius - d;
-            nx += (dx / d) * push;
-            nz += (dz / d) * push;
-          } else {
-            nz = b.maxZ + this.playerRadius;
-          }
-        }
-      }
-
-      this.position.x = nx;
-      this.position.z = nz;
-
-      // Subtle first-person walk head-bob
       this.walkBobPhase += dt * 9.5;
-      const targetBob = Math.sin(this.walkBobPhase) * 0.028;
+      const targetBob = Math.sin(this.walkBobPhase) * 0.026;
       this.walkBobOffset += (targetBob - this.walkBobOffset) * Math.min(1, dt * 14);
     } else {
       this.walkBobOffset += (0 - this.walkBobOffset) * Math.min(1, dt * 10);
@@ -127,7 +156,7 @@ export class FpsController {
 
   raycastTarget(targets: readonly THREE.Object3D[]): string | null {
     this.raycaster.setFromCamera(this.centerNDC, this.camera);
-    this.raycaster.far = 4.6;
+    this.raycaster.far = 5.0;
     const hits = this.raycaster.intersectObjects(targets as THREE.Object3D[], true);
     for (let i = 0; i < hits.length; i++) {
       let obj: THREE.Object3D | null = hits[i]!.object;

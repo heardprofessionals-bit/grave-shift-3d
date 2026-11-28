@@ -1,5 +1,16 @@
 import * as THREE from 'three';
 import type { CustomerProfile } from '../game/types.js';
+import type { FpsController } from './fpsController.js';
+
+export type CustomerPhase =
+  | 'idle_none'
+  | 'driving_in'
+  | 'walking_to_shelf'
+  | 'grabbing_item'
+  | 'walking_to_counter'
+  | 'at_counter'
+  | 'leaving_to_car'
+  | 'driving_out';
 
 export class CustomerRig {
   readonly group = new THREE.Group();
@@ -19,6 +30,8 @@ export class CustomerRig {
   private readonly trouserMat: THREE.MeshStandardMaterial;
   private readonly headMat: THREE.MeshStandardMaterial;
   private readonly cashMesh: THREE.Mesh;
+  private readonly carriedItemMesh: THREE.Mesh;
+  private readonly counterItemMesh: THREE.Mesh;
 
   // Articulated rig pivots
   private readonly pelvisGroup = new THREE.Group();
@@ -38,11 +51,24 @@ export class CustomerRig {
   private readonly camShadowFigure: THREE.Group;
 
   private activeProfile: CustomerProfile | null = null;
-  private approachT = 1;
+  phase: CustomerPhase = 'idle_none';
+
+  private waypoints: { x: number; z: number }[] = [];
+  private wpIndex = 0;
+  private grabTimer = 0;
   private reachT = 0;
+  private walkDist = 0;
   private blinkTimer = 0;
   private headYaw = 0;
   private headPitch = 0;
+  private bodyYaw = 0;
+  private readonly scratchCol = { x: 0, z: 0 };
+
+  onDoorCross?: () => void;
+  onArrivedAtCounter?: () => void;
+  onEnteredCarToLeave?: () => void;
+  private doorTriggeredIn = false;
+  private doorTriggeredOut = false;
 
   constructor(scene: THREE.Scene) {
     this.group.userData.interactId = 'customer';
@@ -54,18 +80,16 @@ export class CustomerRig {
     const beltMat = new THREE.MeshStandardMaterial({ color: '#221b15', roughness: 0.45 });
     const buckleMat = new THREE.MeshStandardMaterial({ color: '#c49b45', metalness: 0.75, roughness: 0.3 });
 
-    // Pelvis root (y = 0.86 m)
     this.pelvisGroup.position.set(0, 0.86, 0);
     this.group.add(this.pelvisGroup);
 
-    // Sculpted LatheGeometry torso/coat (waist -> chest -> shoulders)
     const torsoPoints = [
       new THREE.Vector2(0.01, -0.14),
-      new THREE.Vector2(0.21, -0.12), // coat hem / hips
-      new THREE.Vector2(0.175, 0.04), // tapered waist
-      new THREE.Vector2(0.22, 0.28),  // chest
-      new THREE.Vector2(0.24, 0.42),  // upper chest / shoulders
-      new THREE.Vector2(0.11, 0.50),  // collarbone
+      new THREE.Vector2(0.21, -0.12),
+      new THREE.Vector2(0.175, 0.04),
+      new THREE.Vector2(0.22, 0.28),
+      new THREE.Vector2(0.24, 0.42),
+      new THREE.Vector2(0.11, 0.5),
       new THREE.Vector2(0.01, 0.51),
     ];
     const torsoGeo = new THREE.LatheGeometry(torsoPoints, 18);
@@ -74,7 +98,6 @@ export class CustomerRig {
     torsoMesh.castShadow = true;
     this.torsoGroup.add(torsoMesh);
 
-    // Belt + brass buckle
     const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.19, 0.055, 16), beltMat);
     belt.scale.set(1.12, 1, 0.7);
     belt.position.y = 0.03;
@@ -82,11 +105,7 @@ export class CustomerRig {
     buckle.position.set(0, 0.03, 0.135);
     this.torsoGroup.add(belt, buckle);
 
-    // Collar & coat lapels
-    const collar = new THREE.Mesh(
-      new THREE.TorusGeometry(0.095, 0.025, 8, 16),
-      this.bodyMat,
-    );
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.025, 8, 16), this.bodyMat);
     collar.rotation.x = Math.PI / 2;
     collar.position.set(0, 0.49, 0.01);
     this.torsoGroup.add(collar);
@@ -106,10 +125,9 @@ export class CustomerRig {
     tie.position.set(0, 0.31, 0.155);
     this.lapelGroup.add(lapelL, lapelR, tie);
     this.torsoGroup.add(this.lapelGroup);
-
     this.pelvisGroup.add(this.torsoGroup);
 
-    // Sculpted Head + Neck
+    // Head
     this.headGroup.position.set(0, 0.52, 0);
     this.torsoGroup.add(this.headGroup);
 
@@ -144,7 +162,6 @@ export class CustomerRig {
     earR.position.x = 0.125;
     this.headGroup.add(earL, earR);
 
-    // Hair cap
     this.hairMesh = new THREE.Mesh(
       new THREE.SphereGeometry(0.139, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
       new THREE.MeshStandardMaterial({ color: '#2b211a', roughness: 0.85 }),
@@ -153,7 +170,6 @@ export class CustomerRig {
     this.hairMesh.position.set(0, 0.2, -0.01);
     this.headGroup.add(this.hairMesh);
 
-    // Eyes
     const eyeMat = new THREE.MeshBasicMaterial({ color: '#141414' });
     const eyeGeo = new THREE.SphereGeometry(0.019, 8, 8);
     this.eyeLeft = new THREE.Mesh(eyeGeo, eyeMat);
@@ -162,7 +178,6 @@ export class CustomerRig {
     this.eyeRight.position.set(0.048, 0.205, 0.122);
     this.headGroup.add(this.eyeLeft, this.eyeRight);
 
-    // Hat & Glasses
     this.hatGroup.position.set(0, 0.305, 0);
     this.headGroup.add(this.hatGroup);
 
@@ -176,7 +191,7 @@ export class CustomerRig {
     this.glassesGroup.add(gL, gR, bridge);
     this.headGroup.add(this.glassesGroup);
 
-    // Articulated Legs
+    // Legs
     const buildLeg = (
       hipPivot: THREE.Group,
       kneePivot: THREE.Group,
@@ -184,18 +199,14 @@ export class CustomerRig {
       sideX: number,
     ): void => {
       hipPivot.position.set(sideX, -0.06, 0);
-      const hipBall = new THREE.Mesh(new THREE.SphereGeometry(0.082, 10, 8), this.trouserMat);
-      hipPivot.add(hipBall);
-
+      hipPivot.add(new THREE.Mesh(new THREE.SphereGeometry(0.082, 10, 8), this.trouserMat));
       const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.28, 6, 10), this.trouserMat);
       thigh.position.y = -0.19;
       thigh.castShadow = true;
       hipPivot.add(thigh);
 
       kneePivot.position.set(0, -0.38, 0);
-      const kneeBall = new THREE.Mesh(new THREE.SphereGeometry(0.066, 10, 8), this.trouserMat);
-      kneePivot.add(kneeBall);
-
+      kneePivot.add(new THREE.Mesh(new THREE.SphereGeometry(0.066, 10, 8), this.trouserMat));
       const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.28, 6, 10), this.trouserMat);
       shin.position.y = -0.19;
       shin.castShadow = true;
@@ -207,15 +218,25 @@ export class CustomerRig {
       boot.castShadow = true;
       anklePivot.add(boot);
       kneePivot.add(anklePivot);
-
       hipPivot.add(kneePivot);
       this.pelvisGroup.add(hipPivot);
     };
-
     buildLeg(this.hipL, this.kneeL, this.ankleL, -0.12);
     buildLeg(this.hipR, this.kneeR, this.ankleR, 0.12);
 
-    // Articulated Arms
+    this.extraFingerMesh = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.0075, 0.056, 4, 6),
+      this.headMat,
+    );
+    this.extraFingerMesh.rotation.x = Math.PI / 2;
+
+    this.carriedItemMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 0.18, 0.1),
+      new THREE.MeshStandardMaterial({ color: '#d87a38', roughness: 0.45 }),
+    );
+    this.carriedItemMesh.visible = false;
+
+    // Arms
     const buildArm = (
       shoulderPivot: THREE.Group,
       elbowPivot: THREE.Group,
@@ -223,28 +244,22 @@ export class CustomerRig {
       withHandDetails: boolean,
     ): void => {
       shoulderPivot.position.set(sideX, 0.42, 0);
-      const shoulderBall = new THREE.Mesh(new THREE.SphereGeometry(0.072, 10, 8), this.bodyMat);
-      shoulderPivot.add(shoulderBall);
-
+      shoulderPivot.add(new THREE.Mesh(new THREE.SphereGeometry(0.072, 10, 8), this.bodyMat));
       const upperArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.056, 0.22, 6, 10), this.bodyMat);
       upperArm.position.y = -0.15;
       upperArm.castShadow = true;
       shoulderPivot.add(upperArm);
 
       elbowPivot.position.set(0, -0.3, 0);
-      const elbowBall = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), this.bodyMat);
-      elbowPivot.add(elbowBall);
-
+      elbowPivot.add(new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), this.bodyMat));
       const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.046, 0.2, 6, 10), this.bodyMat);
       forearm.position.y = -0.14;
       forearm.castShadow = true;
       elbowPivot.add(forearm);
 
-      // Palm + Thumb + 4 Fingers
       const handGroup = new THREE.Group();
       handGroup.position.set(0, -0.28, 0.02);
-      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.032, 0.085), this.headMat);
-      handGroup.add(palm);
+      handGroup.add(new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.032, 0.085), this.headMat));
 
       const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.036, 4, 6), this.headMat);
       thumb.rotation.x = Math.PI / 2;
@@ -261,42 +276,41 @@ export class CustomerRig {
 
       if (withHandDetails) {
         this.extraFingerMesh.position.set(0.042, -0.004, 0.066);
-        handGroup.add(this.extraFingerMesh);
+        this.carriedItemMesh.position.set(0, -0.06, 0.07);
+        handGroup.add(this.extraFingerMesh, this.carriedItemMesh);
       }
 
       elbowPivot.add(handGroup);
       shoulderPivot.add(elbowPivot);
       this.torsoGroup.add(shoulderPivot);
     };
-
-    this.extraFingerMesh = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.0075, 0.056, 4, 6),
-      this.headMat,
-    );
-    this.extraFingerMesh.rotation.x = Math.PI / 2;
-
     buildArm(this.shoulderL, this.elbowL, -0.28, false);
     buildArm(this.shoulderR, this.elbowR, 0.28, true);
 
-    // Cash bill resting on counter when customer reaches out
+    // Cash & Item placed on counter
     this.cashMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(0.15, 0.075),
       new THREE.MeshStandardMaterial({ color: '#708c69', side: THREE.DoubleSide }),
     );
     this.cashMesh.rotation.x = -Math.PI / 2;
-    this.cashMesh.position.set(0.24, 1.015, 0.65);
+    this.cashMesh.position.set(0.24, 1.035, 0.72);
     this.group.add(this.cashMesh);
 
-    // Floor shadow disc
+    this.counterItemMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.15, 0.19, 0.11),
+      new THREE.MeshStandardMaterial({ color: '#d87a38', roughness: 0.45 }),
+    );
+    this.counterItemMesh.position.set(-0.18, 1.12, 0.72);
+    this.group.add(this.counterItemMesh);
+
     this.shadowMesh = new THREE.Mesh(
       new THREE.CircleGeometry(0.38, 18),
-      new THREE.MeshBasicMaterial({ color: '#030406', transparent: true, opacity: 0.58 }),
+      new THREE.MeshBasicMaterial({ color: '#030406', transparent: true, opacity: 0.52 }),
     );
     this.shadowMesh.rotation.x = -Math.PI / 2;
-    this.shadowMesh.position.y = 0.012;
+    this.shadowMesh.position.y = 0.014;
     this.group.add(this.shadowMesh);
 
-    // Cold breath particles
     const breathMat = new THREE.MeshBasicMaterial({
       color: '#cfe7ff',
       transparent: true,
@@ -312,7 +326,6 @@ export class CustomerRig {
     }
     this.group.add(this.breathGroup);
 
-    // Wet footprints trail
     const fpGeo = new THREE.PlaneGeometry(0.14, 0.26);
     const fpMat = new THREE.MeshBasicMaterial({
       color: '#111824',
@@ -322,12 +335,12 @@ export class CustomerRig {
     for (let i = 0; i < 10; i++) {
       const fp = new THREE.Mesh(fpGeo, fpMat);
       fp.rotation.x = -Math.PI / 2;
-      fp.position.set(i % 2 === 0 ? -0.14 : 0.14, 0.01, -3.7 + i * 0.36);
+      fp.position.set(i % 2 === 0 ? -0.14 : 0.14, 0.012, -5.2 + i * 0.65);
       this.footprintsGroup.add(fp);
     }
     scene.add(this.footprintsGroup);
 
-    // Camera-only second shadow figure (layer 1: invisible to player eye, visible on live CCTV!)
+    // Camera-only second shadow figure (layer 1: invisible to player, visible on CCTV)
     this.camShadowFigure = new THREE.Group();
     const shadowMat = new THREE.MeshBasicMaterial({ color: '#050709' });
     const sTorso = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 1.35, 6, 10), shadowMat);
@@ -340,7 +353,6 @@ export class CustomerRig {
     this.camShadowFigure.visible = false;
     this.group.add(this.camShadowFigure);
 
-    this.group.position.set(0, 0, -0.35);
     scene.add(this.group);
     this.setCustomer(null);
   }
@@ -350,24 +362,28 @@ export class CustomerRig {
     this.footprintsGroup.visible = false;
     this.breathGroup.visible = false;
     this.extraFingerMesh.visible = false;
+    this.carriedItemMesh.visible = false;
+    this.counterItemMesh.visible = false;
+    this.cashMesh.visible = false;
 
     if (!profile) {
+      this.phase = 'idle_none';
       this.group.visible = false;
       return;
     }
 
-    this.group.visible = true;
-    this.approachT = 0;
+    this.phase = 'driving_in';
+    this.group.visible = false;
     this.reachT = 0;
-    this.cashMesh.visible = false;
-    this.group.position.set(0, 0, -3.8);
+    this.walkDist = 0;
+    this.doorTriggeredIn = false;
+    this.doorTriggeredOut = false;
 
     this.bodyMat.color.set(profile.coatColor);
     this.headMat.color.set(profile.skinColor);
     this.glassesGroup.visible = profile.hasGlasses;
     this.lapelGroup.visible = profile.coat === 'suit' || profile.coat === 'trench';
 
-    // Rebuild hat with smooth curves
     while (this.hatGroup.children.length > 0) {
       this.hatGroup.remove(this.hatGroup.children[0]!);
     }
@@ -444,38 +460,141 @@ export class CustomerRig {
     cashMat.color.set(hasTell('wrong_currency') ? '#9e4c4c' : '#708c69');
   }
 
-  update(dt: number, elapsed: number, playerPos?: THREE.Vector3): void {
-    if (!this.activeProfile || !this.group.visible) return;
+  beginStoreEntry(carX: number, carZ: number, shelfIndex: number): void {
+    this.phase = 'walking_to_shelf';
+    this.group.visible = true;
+    this.group.position.set(carX, 0, carZ + 1.3);
+    this.bodyYaw = 0;
+    this.group.rotation.y = 0;
 
+    // Collision-free shopping waypoints around the aisles
+    const shelfSpot =
+      shelfIndex % 2 === 0
+        ? { x: -3.2, z: -1.4 } // Left snacks aisle
+        : { x: 4.9, z: -0.8 }; // Right beverage cooler / aisle
+
+    this.waypoints = [
+      { x: 0, z: -6.8 },
+      { x: 0, z: -4.2 },
+      { x: shelfSpot.x, z: -4.0 },
+      shelfSpot,
+    ];
+    this.wpIndex = 0;
+  }
+
+  startLeaving(carX: number, carZ: number): void {
+    if (!this.activeProfile) return;
+    this.phase = 'leaving_to_car';
+    this.counterItemMesh.visible = false;
+    this.cashMesh.visible = false;
+    this.carriedItemMesh.visible = true;
+    this.waypoints = [
+      { x: 0, z: -4.2 },
+      { x: 0, z: -6.8 },
+      { x: carX, z: carZ + 1.3 },
+    ];
+    this.wpIndex = 0;
+  }
+
+  update(dt: number, elapsed: number, playerPos: THREE.Vector3, fps: FpsController): void {
+    if (!this.activeProfile) return;
     const damp = 1 - Math.exp(-9 * dt);
+    let moving = false;
 
-    if (this.approachT < 1) {
-      this.approachT = Math.min(1, this.approachT + dt * 0.72);
-      const ease = 1 - Math.pow(1 - this.approachT, 2);
-      this.group.position.z = -3.8 + ease * 3.45;
+    if (
+      this.phase === 'walking_to_shelf' ||
+      this.phase === 'walking_to_counter' ||
+      this.phase === 'leaving_to_car'
+    ) {
+      const target = this.waypoints[this.wpIndex];
+      if (target) {
+        const dx = target.x - this.group.position.x;
+        const dz = target.z - this.group.position.z;
+        const dist = Math.hypot(dx, dz);
 
-      // Smooth damped walk cycle with knee & ankle articulation
-      const walkPhase = elapsed * 7.2;
-      const swing = Math.sin(walkPhase) * 0.45;
-      this.hipL.rotation.x += (swing - this.hipL.rotation.x) * damp;
-      this.hipR.rotation.x += (-swing - this.hipR.rotation.x) * damp;
-      this.kneeL.rotation.x += (Math.max(0, -swing * 0.8) - this.kneeL.rotation.x) * damp;
-      this.kneeR.rotation.x += (Math.max(0, swing * 0.8) - this.kneeR.rotation.x) * damp;
-      this.ankleL.rotation.x += (-swing * 0.25 - this.ankleL.rotation.x) * damp;
-      this.ankleR.rotation.x += (swing * 0.25 - this.ankleR.rotation.x) * damp;
+        if (dist < 0.22) {
+          this.wpIndex++;
+          if (this.wpIndex >= this.waypoints.length) {
+            if (this.phase === 'walking_to_shelf') {
+              this.phase = 'grabbing_item';
+              this.grabTimer = 0;
+            } else if (this.phase === 'walking_to_counter') {
+              this.phase = 'at_counter';
+              this.reachT = 0;
+              this.onArrivedAtCounter?.();
+            } else if (this.phase === 'leaving_to_car') {
+              this.phase = 'driving_out';
+              this.group.visible = false;
+              this.onEnteredCarToLeave?.();
+            }
+          }
+        } else {
+          moving = true;
+          const speed = 2.25;
+          const step = Math.min(dist, speed * dt);
+          const nx = this.group.position.x + (dx / dist) * step;
+          const nz = this.group.position.z + (dz / dist) * step;
 
-      this.shoulderL.rotation.x += (-swing * 0.55 - this.shoulderL.rotation.x) * damp;
-      this.shoulderR.rotation.x += (swing * 0.55 - this.shoulderR.rotation.x) * damp;
-      this.elbowL.rotation.x += (-0.28 - this.elbowL.rotation.x) * damp;
-      this.elbowR.rotation.x += (-0.28 - this.elbowR.rotation.x) * damp;
-      this.pelvisGroup.position.y = 0.86 + Math.abs(Math.cos(walkPhase)) * 0.032;
-      this.torsoGroup.rotation.y = Math.sin(walkPhase) * 0.045;
-      this.torsoGroup.rotation.z = Math.cos(walkPhase) * 0.015;
-    } else {
-      // Idle breathing, weight shift & smooth counter reach
-      this.reachT = Math.min(1, this.reachT + dt * 2.1);
+          // Solid NPC collision against store obstacles (only inside store)
+          if (nz > -5.5 && nz < 6.0) {
+            fps.resolveCircleCollision(nx, nz, 0.34, this.scratchCol, false);
+            this.group.position.x = this.scratchCol.x;
+            this.group.position.z = this.scratchCol.z;
+          } else {
+            this.group.position.x = nx;
+            this.group.position.z = nz;
+          }
+
+          const targetBodyYaw = Math.atan2(dx, dz);
+          let diff = targetBodyYaw - this.bodyYaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          this.bodyYaw += diff * Math.min(1, dt * 8);
+          this.group.rotation.y = this.bodyYaw;
+
+          if (!this.doorTriggeredIn && this.phase === 'walking_to_shelf' && this.group.position.z > -6.5) {
+            this.doorTriggeredIn = true;
+            this.onDoorCross?.();
+          }
+          if (!this.doorTriggeredOut && this.phase === 'leaving_to_car' && this.group.position.z < -5.2) {
+            this.doorTriggeredOut = true;
+            this.onDoorCross?.();
+          }
+
+          this.walkDist += step;
+        }
+      }
+    } else if (this.phase === 'grabbing_item') {
+      this.grabTimer += dt;
+      const reachCurve = Math.sin(Math.min(1, this.grabTimer / 1.1) * Math.PI);
+      this.shoulderR.rotation.x += (-1.25 * reachCurve - this.shoulderR.rotation.x) * damp;
+      this.elbowR.rotation.x += (-0.3 * reachCurve - this.elbowR.rotation.x) * damp;
+      if (this.grabTimer > 0.55) {
+        this.carriedItemMesh.visible = true;
+      }
+      if (this.grabTimer >= 1.15) {
+        this.phase = 'walking_to_counter';
+        this.waypoints = [
+          { x: this.group.position.x > 0 ? 2.2 : -2.2, z: 0.4 },
+          { x: 0, z: 1.45 },
+        ];
+        this.wpIndex = 0;
+      }
+    } else if (this.phase === 'at_counter') {
+      // Smoothly face the counter (+Z)
+      let diff = 0 - this.bodyYaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      this.bodyYaw += diff * Math.min(1, dt * 8);
+      this.group.rotation.y = this.bodyYaw;
+
+      this.reachT = Math.min(1, this.reachT + dt * 2.0);
       const rEase = 1 - Math.pow(1 - this.reachT, 2);
-      this.cashMesh.visible = this.reachT > 0.65;
+      if (this.reachT > 0.65) {
+        this.carriedItemMesh.visible = false;
+        this.counterItemMesh.visible = true;
+        this.cashMesh.visible = true;
+      }
 
       const breath = Math.sin(elapsed * 2.0);
       const sway = Math.sin(elapsed * 0.85) * 0.018;
@@ -484,24 +603,41 @@ export class CustomerRig {
       this.torsoGroup.rotation.y += (sway - this.torsoGroup.rotation.y) * damp;
       this.torsoGroup.rotation.z += (sway * 0.5 - this.torsoGroup.rotation.z) * damp;
 
-      // Damped settle to standing stance
-      this.hipL.rotation.x += (0 - this.hipL.rotation.x) * damp;
-      this.hipR.rotation.x += (0 - this.hipR.rotation.x) * damp;
-      this.kneeL.rotation.x += (0 - this.kneeL.rotation.x) * damp;
-      this.kneeR.rotation.x += (0 - this.kneeR.rotation.x) * damp;
-      this.ankleL.rotation.x += (0 - this.ankleL.rotation.x) * damp;
-      this.ankleR.rotation.x += (0 - this.ankleR.rotation.x) * damp;
-
       this.shoulderL.rotation.x += (-0.06 + breath * 0.02 - this.shoulderL.rotation.x) * damp;
       this.elbowL.rotation.x += (-0.18 - this.elbowL.rotation.x) * damp;
       this.shoulderR.rotation.x += (-1.08 * rEase - this.shoulderR.rotation.x) * damp;
       this.elbowR.rotation.x += (-0.35 * rEase - this.elbowR.rotation.x) * damp;
     }
 
-    // Smooth head tracking toward the player
+    if (moving) {
+      const walkPhase = this.walkDist * 4.2;
+      const swing = Math.sin(walkPhase) * 0.48;
+      this.hipL.rotation.x += (swing - this.hipL.rotation.x) * damp;
+      this.hipR.rotation.x += (-swing - this.hipR.rotation.x) * damp;
+      this.kneeL.rotation.x += (Math.max(0, -swing * 0.8) - this.kneeL.rotation.x) * damp;
+      this.kneeR.rotation.x += (Math.max(0, swing * 0.8) - this.kneeR.rotation.x) * damp;
+      this.ankleL.rotation.x += (-swing * 0.25 - this.ankleL.rotation.x) * damp;
+      this.ankleR.rotation.x += (swing * 0.25 - this.ankleR.rotation.x) * damp;
+
+      this.shoulderL.rotation.x += (-swing * 0.55 - this.shoulderL.rotation.x) * damp;
+      this.shoulderR.rotation.x += ((this.carriedItemMesh.visible ? -0.65 : swing * 0.55) - this.shoulderR.rotation.x) * damp;
+      this.elbowL.rotation.x += (-0.28 - this.elbowL.rotation.x) * damp;
+      this.elbowR.rotation.x += ((this.carriedItemMesh.visible ? -0.75 : -0.28) - this.elbowR.rotation.x) * damp;
+      this.pelvisGroup.position.y = 0.86 + Math.abs(Math.cos(walkPhase)) * 0.032;
+      this.torsoGroup.rotation.y = Math.sin(walkPhase) * 0.045;
+    } else if (this.phase !== 'grabbing_item') {
+      this.hipL.rotation.x += (0 - this.hipL.rotation.x) * damp;
+      this.hipR.rotation.x += (0 - this.hipR.rotation.x) * damp;
+      this.kneeL.rotation.x += (0 - this.kneeL.rotation.x) * damp;
+      this.kneeR.rotation.x += (0 - this.kneeR.rotation.x) * damp;
+      this.ankleL.rotation.x += (0 - this.ankleL.rotation.x) * damp;
+      this.ankleR.rotation.x += (0 - this.ankleR.rotation.x) * damp;
+    }
+
+    // Smooth head tracking toward player
     let targetYaw = 0;
     let targetPitch = 0;
-    if (playerPos) {
+    if (this.phase === 'at_counter') {
       const dx = playerPos.x - this.group.position.x;
       const dz = playerPos.z - this.group.position.z;
       const dy = playerPos.y - 1.65;
