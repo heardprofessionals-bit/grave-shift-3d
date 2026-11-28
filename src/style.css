@@ -526,6 +526,55 @@ canvas {
   }
 }
 
+/* Live CCTV Modal */
+.cctv-card {
+  width: min(520px, 94vw);
+}
+
+.cctv-screen-wrap {
+  background: #050806;
+  border: 2px solid #3c4b41;
+  margin-bottom: 10px;
+}
+
+#cctv-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 4 / 3;
+  image-rendering: pixelated;
+}
+
+.cctv-btns {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.cctv-cam-btn {
+  background: #172026;
+  color: #b7d6c0;
+  border: 1px solid #3c4b41;
+  padding: 7px 4px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.cctv-cam-btn.active,
+.cctv-cam-btn:hover {
+  background: #284233;
+  border-color: #7cd992;
+  color: #f4efe6;
+}
+
+@media (max-width: 520px) {
+  .cctv-btns {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
 .hud-bottom-hint {
   position: fixed;
   bottom: 14px;

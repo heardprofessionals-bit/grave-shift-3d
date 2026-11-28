@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { Soundscape } from './engine/audio.js';
 import { CustomerRig } from './engine/customerRig.js';
 import { FpsController } from './engine/fpsController.js';
 import { buildGasStationScene } from './engine/gasStation.js';
@@ -24,6 +25,7 @@ function bootstrap(): void {
   const gasStation = buildGasStationScene(scene, fps);
   const customerRig = new CustomerRig(scene);
   gasStation.interactables.push(customerRig.group);
+  const soundscape = new Soundscape();
 
   // UI elements
   const crtOverlay = document.getElementById('crt-overlay')!;
@@ -46,6 +48,13 @@ function bootstrap(): void {
   const optCrt = document.getElementById('opt-crt') as HTMLInputElement;
   const optSens = document.getElementById('opt-sens') as HTMLInputElement;
   const optTouch = document.getElementById('opt-touch') as HTMLInputElement;
+  const optMute = document.getElementById('opt-mute') as HTMLInputElement;
+  const optVol = document.getElementById('opt-vol') as HTMLInputElement;
+
+  const cctvModal = document.getElementById('cctv-modal')!;
+  const cctvCanvas = document.getElementById('cctv-canvas') as HTMLCanvasElement;
+  const cctvClose = document.getElementById('cctv-close')!;
+  const cctvCamBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.cctv-cam-btn'));
 
   const mobileControls = document.getElementById('mobile-controls')!;
   const joyZone = document.getElementById('joy-zone')!;
@@ -116,6 +125,8 @@ function bootstrap(): void {
   let holdSheriff = 0;
   let radioTimer = 0;
   let currentTargetId: string | null = null;
+  let activeCctvCam = 0;
+  let cctvModalThrottle = 0;
 
   const syncTouchVisibility = (): void => {
     mobileControls.classList.toggle('hidden', !touchEnabled || screen !== 'playing');
@@ -146,6 +157,7 @@ function bootstrap(): void {
     if (next !== 'playing') {
       dialogueModal.classList.add('hidden');
       logbookModal.classList.add('hidden');
+      cctvModal.classList.add('hidden');
       if (document.pointerLockElement === renderer.domElement) {
         document.exitPointerLock();
       }
@@ -175,9 +187,12 @@ function bootstrap(): void {
   };
 
   const startNight = (night: NightNumber): void => {
+    soundscape.unlock();
     session = new GraveShiftSession(night);
     fps.resetPosition();
     customerRig.setCustomer(session.currentCustomer);
+    gasStation.triggerDoorSwing();
+    soundscape.playDoorChime();
     holdServe = 0;
     holdRefuse = 0;
     holdSheriff = 0;
@@ -187,12 +202,14 @@ function bootstrap(): void {
     tryLockPointer();
   };
 
-  const openModal = (which: 'dialogue' | 'logbook'): void => {
+  const openModal = (which: 'dialogue' | 'logbook' | 'cctv'): void => {
     if (document.pointerLockElement === renderer.domElement) {
       document.exitPointerLock();
     }
     if (which === 'dialogue') {
       dialogueModal.classList.remove('hidden');
+    } else if (which === 'cctv') {
+      cctvModal.classList.remove('hidden');
     } else {
       logContent.innerHTML = (session?.logbook ?? [])
         .map((e) => `<div class="log-entry"><strong>[${e.timeLabel}]</strong> ${e.text}</div>`)
@@ -204,6 +221,7 @@ function bootstrap(): void {
   const closeModals = (): void => {
     dialogueModal.classList.add('hidden');
     logbookModal.classList.add('hidden');
+    cctvModal.classList.add('hidden');
     if (screen === 'playing') {
       tryLockPointer();
     }
@@ -270,14 +288,16 @@ function bootstrap(): void {
       return;
     }
     if (id === 'monitors') {
+      soundscape.playClickCue();
       session.applyActionCost();
       const camTell = c?.tells.find((t) => t.category === 'cam');
-      const msg = camTell
-        ? `CCTV ALERT: ${camTell.description}`
-        : 'CCTV Feed: Counter camera looks normal.';
-      session.addLog(msg);
-      showRadioBanner(msg, 5.5);
+      if (camTell) {
+        session.addLog(`CCTV check: ${camTell.description}`);
+      } else {
+        session.addLog('Checked live CCTV feeds.');
+      }
       syncHud();
+      openModal('cctv');
       return;
     }
     if (id === 'mirror') {
@@ -337,6 +357,8 @@ function bootstrap(): void {
     }
 
     customerRig.setCustomer(session.currentCustomer);
+    gasStation.triggerDoorSwing();
+    soundscape.playDoorChime();
     syncHud();
   };
 
@@ -367,6 +389,21 @@ function bootstrap(): void {
     touchEnabled = optTouch.checked;
     syncTouchVisibility();
   });
+  optMute.addEventListener('change', () => {
+    soundscape.setMuted(optMute.checked);
+  });
+  optVol.addEventListener('input', () => {
+    soundscape.setVolume(Number(optVol.value));
+  });
+
+  cctvClose.addEventListener('click', closeModals);
+  for (const btn of cctvCamBtns) {
+    btn.addEventListener('click', () => {
+      soundscape.playClickCue();
+      activeCctvCam = Number(btn.dataset.cam ?? 0);
+      for (const b of cctvCamBtns) b.classList.toggle('active', b === btn);
+    });
+  }
 
   // Mobile / Touch Controls
   const updateJoystick = (clientX: number, clientY: number): void => {
@@ -472,7 +509,11 @@ function bootstrap(): void {
       btnSettingsQuit.classList.remove('hidden');
       setScreen('settings');
     } else if (e.code === 'KeyE') {
-      if (!dialogueModal.classList.contains('hidden') || !logbookModal.classList.contains('hidden')) {
+      if (
+        !dialogueModal.classList.contains('hidden') ||
+        !logbookModal.classList.contains('hidden') ||
+        !cctvModal.classList.contains('hidden')
+      ) {
         closeModals();
       } else if (currentTargetId) {
         inspectObject(currentTargetId);
@@ -525,10 +566,33 @@ function bootstrap(): void {
 
     if (screen === 'playing' && session) {
       const modalOpen =
-        !dialogueModal.classList.contains('hidden') || !logbookModal.classList.contains('hidden');
+        !dialogueModal.classList.contains('hidden') ||
+        !logbookModal.classList.contains('hidden') ||
+        !cctvModal.classList.contains('hidden');
 
       if (!modalOpen && (touchEnabled || document.pointerLockElement === renderer.domElement)) {
         fps.update(dt, keys, joyX, joyY);
+        soundscape.updateFootsteps(dt, fps.isMoving);
+      } else {
+        soundscape.updateFootsteps(dt, false);
+      }
+
+      soundscape.updateEnvironment(session.config.weather, session.powerOutage);
+
+      if (!cctvModal.classList.contains('hidden')) {
+        cctvModalThrottle += dt;
+        if (cctvModalThrottle >= 0.05) {
+          cctvModalThrottle = 0;
+          gasStation.renderCctvModalFeed(
+            renderer,
+            activeCctvCam,
+            cctvCanvas,
+            session.config.dateLabel,
+            formatClock(session.clockMin),
+            session.currentCustomer,
+            elapsed,
+          );
+        }
       }
 
       if (radioTimer > 0) {
@@ -591,7 +655,7 @@ function bootstrap(): void {
       }
     }
 
-    customerRig.update(dt, elapsed);
+    customerRig.update(dt, elapsed, fps.position);
     gasStation.update(
       dt,
       elapsed,
@@ -599,6 +663,7 @@ function bootstrap(): void {
       session?.powerOutage ?? false,
       session?.currentCustomer ?? null,
     );
+    gasStation.renderPhysicalMonitors(renderer, elapsed, session?.currentCustomer ?? null);
 
     renderer.render(scene, fps.camera);
     updatePerf(dt, performance.now() - frameStart);
