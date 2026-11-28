@@ -41,31 +41,35 @@ export class FpsController {
     this.syncCamera();
   }
 
-  addLookDelta(dx: number, dy: number): void {
-    const sens = 0.0022 * this.sensitivity;
+  addLookDelta(dx: number, dy: number, baseSens = 0.0022): void {
+    const sens = baseSens * this.sensitivity;
     this.yaw -= dx * sens;
     this.pitch = Math.max(-1.25, Math.min(1.25, this.pitch - dy * sens));
     this.syncCamera();
   }
 
-  update(dt: number, keys: Set<string>): void {
-    const fwd =
+  update(dt: number, keys: Set<string>, joyX = 0, joyY = 0): void {
+    const keyFwd =
       (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) -
       (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
-    const strafe =
+    const keyStrafe =
       (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) -
       (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
 
-    if (fwd !== 0 || strafe !== 0) {
+    const fwd = Math.max(-1, Math.min(1, keyFwd + joyY));
+    const strafe = Math.max(-1, Math.min(1, keyStrafe + joyX));
+
+    if (Math.abs(fwd) > 0.01 || Math.abs(strafe) > 0.01) {
       this.forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)).normalize();
       this.right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).normalize();
 
       let mx = this.forward.x * fwd + this.right.x * strafe;
       let mz = this.forward.z * fwd + this.right.z * strafe;
       const len = Math.hypot(mx, mz);
+      const mag = Math.min(1, len);
       if (len > 1e-4) {
-        mx = (mx / len) * this.walkSpeed * dt;
-        mz = (mz / len) * this.walkSpeed * dt;
+        mx = (mx / len) * mag * this.walkSpeed * dt;
+        mz = (mz / len) * mag * this.walkSpeed * dt;
       }
 
       let nx = Math.max(
