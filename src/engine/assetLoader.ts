@@ -63,8 +63,9 @@ export function fitModelToBox(
   }
 
   let scale = 1;
-  if (opts.targetLength && size.x > 1e-4) {
-    scale = opts.targetLength / size.x;
+  if (opts.targetLength) {
+    const horiz = Math.max(size.x, size.z);
+    if (horiz > 1e-4) scale = opts.targetLength / horiz;
   } else if (opts.targetHeight && size.y > 1e-4) {
     scale = opts.targetHeight / size.y;
   }

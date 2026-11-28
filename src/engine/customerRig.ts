@@ -59,9 +59,12 @@ function loadQuaterniusAssets(): Promise<QuaterniusAssets | null> {
   ])
     .then(([maleGltf, femaleGltf, hBuzzed, hLong, hParted, hBeard, animGltf]) => {
       const clips = animGltf.animations ?? [];
-      const idleClip = pickClip(clips, /idle/i, 0);
-      const walkClip = pickClip(clips, /walk|jog|run/i, 1);
-      const interactClip = pickClip(clips, /interact|pick|grab|reach|wave/i, 0) ?? idleClip;
+      const idleClip = pickClip(clips, /^Idle_Loop$/i, 0) ?? pickClip(clips, /idle/i, 0);
+      const walkClip = pickClip(clips, /^Walk_Loop$/i, 1) ?? pickClip(clips, /walk/i, 1);
+      const interactClip =
+        pickClip(clips, /PickUp_Table|Interact/i, 0) ??
+        pickClip(clips, /pick|grab|reach/i, 0) ??
+        idleClip;
       quaterniusAssets = {
         maleScene: maleGltf.scene,
         femaleScene: femaleGltf.scene,
@@ -95,10 +98,10 @@ interface WaypointGoal {
  */
 class NavGrid {
   private readonly minX = -15.5;
-  private readonly minZ = -15.5;
+  private readonly minZ = -24.0;
   private readonly cellSize = 0.5;
   private readonly cols = 62;
-  private readonly rows = 55;
+  private readonly rows = 74;
   private readonly blocked: Uint8Array;
 
   constructor(fps: FpsController) {
@@ -793,7 +796,9 @@ export class CustomerRig {
     cloned.scale.setScalar(normScale);
     cloned.position.y = -box.min.y * normScale;
 
-    const coatColor = new THREE.Color(profile.coatColor);
+    const ruralOutfitPalette = ['#3a4a5e', '#4d5744', '#5c4938', '#3c4048', '#6b5b4b', '#523838', '#465458'];
+    const mutedCoat = new THREE.Color(ruralOutfitPalette[hash % ruralOutfitPalette.length]!);
+    const coatColor = new THREE.Color(profile.coatColor).lerp(mutedCoat, 0.72);
     const skinColor = new THREE.Color(profile.skinColor);
     const hasNoBlink = profile.tells.some((t) => t.id === 'no_blink');
 
@@ -915,7 +920,7 @@ export class CustomerRig {
     this.glanceAtRadioTimer = 0;
     this.camLookTimer = 0;
     this.displayCheckDone = false;
-    this.walkSpeed = 1.95 + Math.random() * 0.55;
+    this.walkSpeed = 1.05 + Math.random() * 0.25;
 
     if (!profile) {
       this.clearQuaterniusMesh();
@@ -1060,15 +1065,16 @@ export class CustomerRig {
     }
 
     // Browse multiple rural station stations (cooler, shelves, coffee, roller grill)
+    const chillPause = (): number => 2.5 + Math.random() * 2.0;
     if (slotIndex % 3 === 0) {
-      goals.push({ x: -5.5, z: 4.3, pauseSec: 1.3 }); // Coffee station
-      goals.push({ x: -3.2, z: -1.2, pauseSec: 1.4, isGrab: true }); // Center-left shelf
+      goals.push({ x: -5.5, z: 4.3, pauseSec: chillPause() }); // Coffee station
+      goals.push({ x: -3.2, z: -1.2, pauseSec: chillPause(), isGrab: true }); // Center-left shelf
     } else if (slotIndex % 3 === 1) {
-      goals.push({ x: 1.55, z: 1.35, pauseSec: 1.2 }); // Roller grill
-      goals.push({ x: 6.2, z: -0.8, pauseSec: 1.4, isGrab: true }); // Drink cooler
+      goals.push({ x: 1.55, z: 1.35, pauseSec: chillPause() }); // Roller grill
+      goals.push({ x: 6.2, z: -0.8, pauseSec: chillPause(), isGrab: true }); // Drink cooler
     } else {
-      goals.push({ x: 6.2, z: -2.4, pauseSec: 1.2 }); // Cooler
-      goals.push({ x: -3.2, z: -1.2, pauseSec: 1.3, isGrab: true }); // Shelf grab
+      goals.push({ x: 6.2, z: -2.4, pauseSec: chillPause() }); // Cooler
+      goals.push({ x: -3.2, z: -1.2, pauseSec: chillPause(), isGrab: true }); // Shelf grab
     }
 
     this.goals = goals;
@@ -1171,9 +1177,22 @@ export class CustomerRig {
         this.phase = 'grabbing_item';
         this.grabTimer = 0;
       } else if (this.phase === 'walking_to_counter') {
-        this.phase = 'at_counter';
-        this.reachT = 0;
-        this.onArrivedAtCounter?.(this);
+        const lineZ = Math.min(1.65, 1.55 - this.queueOffsetZ);
+        const distToRegister = Math.hypot(
+          this.group.position.x - this.counterX,
+          this.group.position.z - lineZ,
+        );
+        if (distToRegister <= 0.85) {
+          this.phase = 'at_counter';
+          this.reachT = 0;
+          this.onArrivedAtCounter?.(this);
+        } else {
+          this.goals = [{ x: this.counterX, z: lineZ }];
+          this.goalIndex = 0;
+          this.waypoints = [];
+          this.wpIndex = 0;
+          this.pathNeedsRebuild = true;
+        }
       } else if (this.phase === 'leaving_to_car') {
         this.phase = 'driving_out';
         this.group.visible = false;
@@ -1313,15 +1332,10 @@ export class CustomerRig {
             const moved = Math.hypot(this.group.position.x - prevX, this.group.position.z - prevZ);
             if (moved < step * 0.25) {
               this.stuckTimer += dt;
-              if (this.stuckTimer > 0.65) {
+              if (this.stuckTimer > 1.0) {
                 this.stuckTimer = 0;
                 this.slideSign *= -1;
-                if (target.isGrab) {
-                  this.phase = 'grabbing_item';
-                  this.grabTimer = 0;
-                } else {
-                  this.advanceWaypoint();
-                }
+                this.pathNeedsRebuild = true;
               }
             } else {
               this.stuckTimer = Math.max(0, this.stuckTimer - dt * 2);
@@ -1544,7 +1558,7 @@ export class CustomerRig {
         this.activeGltfAction = desiredAction;
       }
       if (this.gltfActions.walk && desiredAction === this.gltfActions.walk) {
-        this.gltfActions.walk.timeScale = this.walkSpeed / 2.0;
+        this.gltfActions.walk.timeScale = this.walkSpeed / 1.15;
       }
       this.gltfMixer.update(dt);
       if (this.gltfHeadBone) {

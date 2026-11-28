@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { fitModelToBox, loadFbx, placeGltfProp } from './assetLoader.js';
+import { fitModelToBox, loadGltf, placeGltfProp } from './assetLoader.js';
 import type { CustomerRig } from './customerRig.js';
 import type { FpsController, ObstacleBox } from './fpsController.js';
 import {
@@ -157,6 +157,7 @@ function createModernCar(
   variant: CarVariant,
   paintColor: string,
   mats: CarSharedMats,
+  modelUrlOverride?: string,
 ): {
   group: THREE.Group;
   headlight: THREE.SpotLight;
@@ -526,48 +527,52 @@ function createModernCar(
     }
   }
 
-  // Async Quaternius FBX car model swap (~4.35m length, +X forward, tinted body)
+  // Async Grab3D GLB car model swap (3.95m length, +X forward, tinted body)
   const carModelUrl =
-    variant === 'suv'
-      ? '/models/cars/SUV.fbx'
-      : variant === 'ev'
-        ? '/models/cars/SportsCar.fbx'
-        : variant === 'pickup'
-          ? '/models/cars/NormalCar2.fbx'
-          : '/models/cars/NormalCar1.fbx';
-  loadFbx(carModelUrl)
-    .then((fbx) => {
+    modelUrlOverride ??
+    (variant === 'suv'
+      ? '/models/grab3d/suv.glb'
+      : variant === 'pickup'
+        ? '/models/grab3d/pickup-truck.glb'
+        : variant === 'ev'
+          ? '/models/grab3d/hatchback.glb'
+          : '/models/grab3d/sedan.glb');
+  const isPolice = carModelUrl.includes('police-car');
+  loadGltf(carModelUrl)
+    .then((glb) => {
       const tint = new THREE.Color(paintColor);
-      fbx.traverse((obj) => {
+      glb.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.castShadow = true;
           obj.receiveShadow = true;
-          const srcMats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          const clonedMats = srcMats.map((m) => {
-            if (!m) return m;
-            const c = m.clone();
-            const n = (c.name || '').toLowerCase();
-            if (
-              c instanceof THREE.MeshStandardMaterial &&
-              !n.includes('glass') &&
-              !n.includes('window') &&
-              !n.includes('tire') &&
-              !n.includes('wheel') &&
-              !n.includes('black') &&
-              !n.includes('light') &&
-              !n.includes('chrome') &&
-              (n.includes('main') || n.includes('body') || n.includes('paint') || n.includes('car'))
-            ) {
-              c.color.copy(tint);
-              c.roughness = 0.25;
-              c.metalness = 0.55;
-            }
-            return c;
-          });
-          obj.material = Array.isArray(obj.material) ? clonedMats : clonedMats[0]!;
+          if (!isPolice) {
+            const srcMats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            const clonedMats = srcMats.map((m) => {
+              if (!m) return m;
+              const c = m.clone();
+              const n = (c.name || '').toLowerCase();
+              if (
+                c instanceof THREE.MeshStandardMaterial &&
+                !n.includes('glass') &&
+                !n.includes('window') &&
+                !n.includes('tire') &&
+                !n.includes('wheel') &&
+                !n.includes('black') &&
+                !n.includes('light') &&
+                !n.includes('chrome') &&
+                (n.includes('main') || n.includes('body') || n.includes('paint') || n.includes('car'))
+              ) {
+                c.color.copy(tint);
+                c.roughness = 0.25;
+                c.metalness = 0.55;
+              }
+              return c;
+            });
+            obj.material = Array.isArray(obj.material) ? clonedMats : clonedMats[0]!;
+          }
         }
       });
-      const fitted = fitModelToBox(fbx, { targetLength: 4.35, alignLongAxisToX: true });
+      const fitted = fitModelToBox(glb, { targetLength: 3.95, alignLongAxisToX: true });
       group.add(fitted);
       fallbackBodyGroup.visible = false;
     })
@@ -766,6 +771,10 @@ export function buildGasStationScene(
   );
   bulletin.position.set(-5.2, 1.75, 6.35);
   scene.add(openSign, iceSign, baitSign, bulletin);
+  placeGltfProp('/models/grab3d/neon-sign.glb', scene, {
+    position: [-2.2, 2.15, -5.84],
+    targetLength: 1.15,
+  });
 
   // Rural Gabled Corrugated Tin Porch Overhang + Wooden Posts
   const tinPbr = createCorrugatedTinPbr();
@@ -923,6 +932,24 @@ export function buildGasStationScene(
   const sinkBasin = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.16, 0.56), porcelainMat);
   sinkBasin.position.set(0.55, 0.84, 8.6);
   scene.add(toiletBase, toiletTank, sinkPedestal, sinkBasin);
+  placeGltfProp('/models/grab3d/toilet.glb', scene, {
+    position: [0.85, 0, 11.1],
+    rotationY: Math.PI,
+    targetHeight: 0.84,
+    onLoaded: () => {
+      toiletBase.visible = false;
+      toiletTank.visible = false;
+    },
+  });
+  placeGltfProp('/models/grab3d/bathroom-sink.glb', scene, {
+    position: [0.55, 0, 8.6],
+    rotationY: Math.PI / 2,
+    targetHeight: 0.92,
+    onLoaded: () => {
+      sinkPedestal.visible = false;
+      sinkBasin.visible = false;
+    },
+  });
   fps.addObstacle(0.2, 1.2, 10.7, 11.7);
   fps.addObstacle(0.2, 0.9, 8.2, 9.0);
 
@@ -977,6 +1004,14 @@ export function buildGasStationScene(
   breakerLed.position.set(5.52, 1.75, 11.82);
   breakerGroup.add(breakerBox, breakerLed);
   scene.add(breakerGroup);
+  placeGltfProp('/models/grab3d/electrical-cabinet.glb', breakerGroup, {
+    position: [5.4, 1.2, 11.9],
+    rotationY: Math.PI,
+    targetHeight: 0.72,
+    onLoaded: () => {
+      breakerBox.visible = false;
+    },
+  });
   interactables.push(breakerGroup);
 
   // 5. Counter, Roller Grill, Props, CRTs, Mirror
@@ -998,6 +1033,14 @@ export function buildGasStationScene(
   counterTop.position.set(0, 0.98, 2.65);
   counterTop.receiveShadow = true;
   scene.add(counterTop);
+  placeGltfProp('/models/grab3d/checkout-counter.glb', scene, {
+    position: [0, 0, 2.65],
+    targetLength: 5.2,
+    onLoaded: () => {
+      counterBase.visible = false;
+      counterTop.visible = false;
+    },
+  });
   fps.addObstacle(-2.66, 2.66, 2.12, 3.18);
 
   // Glowing Roller Grill / Hot-Dog Warmer + Lottery Display + Cigarette Rack Behind Counter
@@ -1039,6 +1082,24 @@ export function buildGasStationScene(
   const coffeeCounter = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.96, 0.85), woodMat);
   coffeeCounter.position.set(-6.45, 0.48, 5.85);
   scene.add(coffeeStation, slushieBase, slushieRed, slushieBlue, coffeeCounter);
+  placeGltfProp('/models/grab3d/coffee-machine.glb', scene, {
+    position: [-6.75, 0.96, 5.85],
+    rotationY: Math.PI,
+    targetHeight: 0.72,
+    onLoaded: () => {
+      coffeeStation.visible = false;
+    },
+  });
+  placeGltfProp('/models/grab3d/soda-fountain.glb', scene, {
+    position: [-5.95, 0.96, 5.85],
+    rotationY: Math.PI,
+    targetHeight: 0.85,
+    onLoaded: () => {
+      slushieBase.visible = false;
+      slushieRed.visible = false;
+      slushieBlue.visible = false;
+    },
+  });
   fps.addObstacle(-7.35, -5.55, 5.35, 6.35);
 
   const registerGroup = new THREE.Group();
@@ -1055,6 +1116,16 @@ export function buildGasStationScene(
   regDisplay.position.set(0.75, 1.34, 2.58);
   registerGroup.add(regDrawer, regUpper, regDisplay);
   scene.add(registerGroup);
+  placeGltfProp('/models/grab3d/cash-register.glb', registerGroup, {
+    position: [0.75, 1.01, 2.65],
+    rotationY: Math.PI,
+    targetHeight: 0.38,
+    onLoaded: () => {
+      regDrawer.visible = false;
+      regUpper.visible = false;
+      regDisplay.visible = false;
+    },
+  });
   interactables.push(registerGroup);
 
   const radioGroup = new THREE.Group();
@@ -1071,6 +1142,14 @@ export function buildGasStationScene(
   radioDial.position.set(-1.65, 1.14, 2.812);
   radioGroup.add(radioBox, radioDial);
   scene.add(radioGroup);
+  placeGltfProp('/models/grab3d/retro-radio.glb', radioGroup, {
+    position: [-1.65, 1.01, 2.72],
+    targetHeight: 0.24,
+    onLoaded: () => {
+      radioBox.visible = false;
+      radioDial.visible = false;
+    },
+  });
   interactables.push(radioGroup);
 
   const phoneGroup = new THREE.Group();
@@ -1083,6 +1162,15 @@ export function buildGasStationScene(
   handset.position.set(-2.8, 1.72, 6.28);
   phoneGroup.add(phoneBody, handset);
   scene.add(phoneGroup);
+  placeGltfProp('/models/grab3d/desk-phone.glb', phoneGroup, {
+    position: [-2.8, 1.4, 6.32],
+    rotationY: Math.PI,
+    targetHeight: 0.22,
+    onLoaded: () => {
+      phoneBody.visible = false;
+      handset.visible = false;
+    },
+  });
   interactables.push(phoneGroup);
 
   const mirrorGroup = new THREE.Group();
@@ -1123,6 +1211,13 @@ export function buildGasStationScene(
     screen.position.set(mx, 1.17, 2.725);
     monitorsGroup.add(casing, screen);
     renderTargetDisplayMeshes.push(screen);
+    placeGltfProp('/models/grab3d/old-crt-tv.glb', monitorsGroup, {
+      position: [mx, 1.01, 2.56],
+      targetHeight: 0.36,
+      onLoaded: () => {
+        casing.visible = false;
+      },
+    });
   }
   scene.add(monitorsGroup);
   interactables.push(monitorsGroup);
@@ -1149,6 +1244,13 @@ export function buildGasStationScene(
   addGondolaShelf(-7.35, -1.2, 0.9, 2.1, 6.2, 4);
   addGondolaShelf(-4.2, -1.2, 1.1, 1.65, 3.6, 3);
   addGondolaShelf(3.8, -1.2, 1.1, 1.65, 3.6, 3);
+  for (const [sx, sz, len] of [[-7.35, -1.2, 5.8], [-4.2, -1.2, 3.5], [3.8, -1.2, 3.5]] as const) {
+    placeGltfProp('/models/grab3d/grocery-shelf.glb', scene, {
+      position: [sx, 0, sz],
+      rotationY: Math.PI / 2,
+      targetLength: len,
+    });
+  }
 
   // Glass-Door Walk-In Coolers (x = 7.35, z = -1.0) with visible interior drink rows
   const coolerFrame = new THREE.Mesh(new THREE.BoxGeometry(0.9, 2.4, 6.4), shelfMat);
@@ -1322,6 +1424,23 @@ export function buildGasStationScene(
   const encRight = new THREE.Mesh(new THREE.BoxGeometry(0.2, 1.9, 2.2), brickMat);
   encRight.position.set(-11.3, 0.95, -5.5);
   scene.add(iceChest, cageFrame, fwRack, vending, vendFront, outdoorTrash, dumpster, dumpsterLid, encBack, encLeft, encRight);
+  placeGltfProp('/models/grab3d/vending-machine.glb', scene, {
+    position: [3.4, 0.08, -6.55],
+    rotationY: Math.PI,
+    targetHeight: 1.98,
+    onLoaded: () => {
+      vending.visible = false;
+      vendFront.visible = false;
+    },
+  });
+  placeGltfProp('/models/grab3d/dumpster.glb', scene, {
+    position: [-12.8, 0, -5.5],
+    targetLength: 2.4,
+    onLoaded: () => {
+      dumpster.visible = false;
+      dumpsterLid.visible = false;
+    },
+  });
   fps.addObstacle(-4.0, -2.4, -7.0, -6.1);
   fps.addObstacle(-7.05, -5.35, -7.0, -6.1);
   fps.addObstacle(5.05, 6.55, -7.0, -6.1);
@@ -1331,7 +1450,7 @@ export function buildGasStationScene(
 
   const asphaltPbr = createWetAsphaltPbr();
   const road = new THREE.Mesh(
-    new THREE.PlaneGeometry(90, 48),
+    new THREE.PlaneGeometry(90, 56),
     new THREE.MeshStandardMaterial({
       map: asphaltPbr.map,
       bumpMap: asphaltPbr.bumpMap,
@@ -1342,29 +1461,26 @@ export function buildGasStationScene(
     }),
   );
   road.rotation.x = -Math.PI / 2;
-  road.position.set(0, -0.02, -18);
+  road.position.set(0, -0.02, -21);
   road.receiveShadow = true;
   scene.add(road);
 
-  // Parallel Parking Stalls + Concrete Wheel Stops aligned with carSpots
+  // Side Parking Stalls (x = -10.2, -6.4 & 6.4, 10.2 at z = -9.5; storefront x = -4.2..4.2 stays clear!)
   const lineMat = new THREE.MeshBasicMaterial({ color: '#d9c879', opacity: 0.78, transparent: true });
   const wheelStopMat = new THREE.MeshStandardMaterial({ color: '#787e87', roughness: 0.85 });
-  for (const sx of [-10.6, -4.4, 1.8]) {
-    for (const dz of [-1.25, 1.25]) {
-      const hLine = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 0.1), lineMat);
-      hLine.rotation.x = -Math.PI / 2;
-      hLine.position.set(sx, 0.01, -9.6 + dz);
-      scene.add(hLine);
-    }
-    for (const dx of [-2.8, 2.8]) {
-      const vLine = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 2.5), lineMat);
+  for (const sx of [-10.2, -6.4, 6.4, 10.2]) {
+    for (const dx of [-1.45, 1.45]) {
+      const vLine = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 4.4), lineMat);
       vLine.rotation.x = -Math.PI / 2;
-      vLine.position.set(sx + dx, 0.01, -9.6);
+      vLine.position.set(sx + dx, 0.01, -9.5);
       scene.add(vLine);
     }
-    const stop = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, 1.7), wheelStopMat);
-    stop.position.set(sx + 2.35, 0.07, -9.6);
-    scene.add(stop);
+    const frontLine = new THREE.Mesh(new THREE.PlaneGeometry(2.9, 0.1), lineMat);
+    frontLine.rotation.x = -Math.PI / 2;
+    frontLine.position.set(sx, 0.01, -7.35);
+    const stop = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.14, 0.22), wheelStopMat);
+    stop.position.set(sx, 0.07, -7.65);
+    scene.add(frontLine, stop);
   }
 
   // Rural Route 9 Highway Markings + Gravel Shoulder
@@ -1376,62 +1492,56 @@ export function buildGasStationScene(
     roughnessMap: gravelPbr.roughnessMap,
     roughness: 0.95,
   });
-  const gravelShoulder = new THREE.Mesh(new THREE.PlaneGeometry(90, 2.2), gravelMat);
+  const gravelShoulder = new THREE.Mesh(new THREE.PlaneGeometry(90, 2.4), gravelMat);
   gravelShoulder.rotation.x = -Math.PI / 2;
-  gravelShoulder.position.set(0, 0.005, -27.2);
+  gravelShoulder.position.set(0, 0.005, -31.2);
   scene.add(gravelShoulder);
 
   const fogLineMat = new THREE.MeshBasicMaterial({ color: '#d8dee6', opacity: 0.55, transparent: true });
   const fogNear = new THREE.Mesh(new THREE.PlaneGeometry(80, 0.14), fogLineMat);
   fogNear.rotation.x = -Math.PI / 2;
-  fogNear.position.set(0, 0.01, -20.6);
+  fogNear.position.set(0, 0.01, -25.4);
   scene.add(fogNear);
   for (let hx = -36; hx <= 36; hx += 6) {
     const dash = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 0.14), lineMat);
     dash.rotation.x = -Math.PI / 2;
-    dash.position.set(hx, 0.01, -23.8);
+    dash.position.set(hx, 0.01, -28.4);
     scene.add(dash);
   }
 
-  // Wooden Perimeter Guardrails + Multi-Tiered Appalachian Pine Treeline
+  // Wooden Perimeter Guardrails + Grab3D Pine Treeline, Bushes, Grass & Pebbles
   const guardrailMat = new THREE.MeshStandardMaterial({ color: '#4d3e30', roughness: 0.9 });
   for (const gx of [-15.5, 15.5]) {
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, 11.5), guardrailMat);
-    rail.position.set(gx, 0.65, -11.5);
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, 15.5), guardrailMat);
+    rail.position.set(gx, 0.65, -14.0);
     scene.add(rail);
-    for (const gz of [-16.5, -11.5, -6.5]) {
+    for (const gz of [-21.0, -14.0, -7.0]) {
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.85, 0.22), guardrailMat);
       post.position.set(gx, 0.425, gz);
       scene.add(post);
     }
   }
-  // Quaternius Nature Treeline, Bushes, Grass & Pebbles (/models/nature/*.gltf)
-  const treeUrls = [
-    '/models/nature/CommonTree_1.gltf',
-    '/models/nature/CommonTree_2.gltf',
-    '/models/nature/CommonTree_3.gltf',
-  ];
   for (let ti = 0, tx = -34; tx <= 34; tx += 4.8, ti++) {
-    const tz = -30.5 - (Math.abs(tx) % 3);
-    const th = 6.2 + ((Math.abs(tx * 17) % 5) * 0.7);
-    placeGltfProp(treeUrls[ti % treeUrls.length]!, scene, {
+    const tz = -34.5 - (Math.abs(tx) % 3);
+    const th = 6.5 + ((Math.abs(tx * 17) % 5) * 0.7);
+    placeGltfProp('/models/grab3d/pine-tree.glb', scene, {
       position: [tx, 0, tz],
       rotationY: (ti * 1.1) % (Math.PI * 2),
       targetHeight: th,
     });
     if (ti % 2 === 0) {
       placeGltfProp('/models/nature/Bush_Common.gltf', scene, {
-        position: [tx + 1.6, 0, -27.4 - (ti % 2)],
+        position: [tx + 1.6, 0, -31.4 - (ti % 2)],
         rotationY: ti * 0.8,
         targetHeight: 1.35,
       });
     }
     placeGltfProp('/models/nature/Grass_Common_Short.gltf', scene, {
-      position: [tx - 1.2, 0, -27.0],
+      position: [tx - 1.2, 0, -31.0],
       targetHeight: 0.45,
     });
   }
-  for (const [rx, rz] of [[-14.8, -26.8], [-6.5, -27.3], [7.2, -26.9], [14.2, -27.2]] as const) {
+  for (const [rx, rz] of [[-14.8, -30.8], [-6.5, -31.3], [7.2, -30.9], [14.2, -31.2]] as const) {
     placeGltfProp('/models/nature/Pebble_Round_1.gltf', scene, {
       position: [rx, 0, rz],
       targetHeight: 0.42,
@@ -1441,9 +1551,9 @@ export function buildGasStationScene(
   // Quaternius City Props: Rooftop AC Units, Lot Drains, Manhole & Storefront Planters (/models/city/*.gltf)
   placeGltfProp('/models/city/Prop_ACUnit.gltf', scene, { position: [-4.5, 3.62, 1.5], targetHeight: 0.85 });
   placeGltfProp('/models/city/Prop_ACUnit.gltf', scene, { position: [4.5, 3.62, 1.5], targetHeight: 0.85 });
-  placeGltfProp('/models/city/Prop_Drain.gltf', scene, { position: [-6.0, 0.015, -10.8], targetHeight: 0.04 });
-  placeGltfProp('/models/city/Prop_Drain.gltf', scene, { position: [6.0, 0.015, -14.8], targetHeight: 0.04 });
-  placeGltfProp('/models/city/Prop_ManholeCover.gltf', scene, { position: [8.8, 0.015, -11.2], targetHeight: 0.04 });
+  placeGltfProp('/models/city/Prop_Drain.gltf', scene, { position: [-6.0, 0.015, -13.5], targetHeight: 0.04 });
+  placeGltfProp('/models/city/Prop_Drain.gltf', scene, { position: [6.0, 0.015, -18.5], targetHeight: 0.04 });
+  placeGltfProp('/models/city/Prop_ManholeCover.gltf', scene, { position: [8.8, 0.015, -13.2], targetHeight: 0.04 });
   placeGltfProp('/models/city/Prop_Planter_Single.gltf', scene, { position: [-1.15, 0.08, -6.55], targetHeight: 0.72 });
   placeGltfProp('/models/city/Prop_Planter_Single.gltf', scene, { position: [1.15, 0.08, -6.55], targetHeight: 0.72 });
 
@@ -1452,19 +1562,19 @@ export function buildGasStationScene(
   const lotLightFixtureMat = new THREE.MeshBasicMaterial({ color: '#fff3d1' });
   for (const lpx of [-14.5, 14.5]) {
     const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 0.6, 10), wheelStopMat);
-    plinth.position.set(lpx, 0.3, -18.5);
+    plinth.position.set(lpx, 0.3, -23.5);
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, 6.2, 10), poleMat);
-    pole.position.set(lpx, 3.2, -18.5);
+    pole.position.set(lpx, 3.2, -23.5);
     const arm = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.1, 0.12), poleMat);
-    arm.position.set(lpx > 0 ? lpx - 0.6 : lpx + 0.6, 6.25, -18.5);
+    arm.position.set(lpx > 0 ? lpx - 0.6 : lpx + 0.6, 6.25, -23.5);
     const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.1, 0.32), lotLightFixtureMat);
-    lamp.position.set(lpx > 0 ? lpx - 1.2 : lpx + 1.2, 6.2, -18.5);
+    lamp.position.set(lpx > 0 ? lpx - 1.2 : lpx + 1.2, 6.2, -23.5);
     scene.add(plinth, pole, arm, lamp);
-    fps.addObstacle(lpx - 0.35, lpx + 0.35, -18.85, -18.15);
+    fps.addObstacle(lpx - 0.35, lpx + 0.35, -23.85, -23.15);
   }
 
-  // 2 Parallel Pump Islands (z = -12.6 & z = -16.6) with 6 Detailed Dispensers (TubeGeometry hoses, grade buttons, squeegee bins)
-  const islandZs = [-12.6, -16.6] as const;
+  // 2 Parallel Pump Islands (z = -15.5 & z = -20.5) with 6 Grab3D Dispensers
+  const islandZs = [-15.5, -20.5] as const;
   const pumpXs = [-3.4, 0, 3.4] as const;
   const pumpSpots: PumpSpot[] = [];
   const pumpMat = new THREE.MeshStandardMaterial({ color: '#a8332c', roughness: 0.4 });
@@ -1498,7 +1608,6 @@ export function buildGasStationScene(
       }
     }
 
-    // Trash & Squeegee Bins between pumps
     for (const binX of [-1.7, 1.7]) {
       const bin = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.82, 0.44), pumpHeaderMat);
       bin.position.set(binX, 0.56, iz);
@@ -1506,7 +1615,7 @@ export function buildGasStationScene(
     }
 
     for (const px of pumpXs) {
-      pumpSpots.push({ x: px, z: islandIdx === 0 ? -11.1 : -14.8, island: islandIdx });
+      pumpSpots.push({ x: px, z: islandIdx === 0 ? -13.8 : -18.8, island: islandIdx });
       const pumpBase = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.24, 0.62), poleMat);
       pumpBase.position.set(px, 0.28, iz);
       const pumpBody = new THREE.Mesh(new THREE.BoxGeometry(0.72, 1.25, 0.54), pumpMat);
@@ -1539,22 +1648,37 @@ export function buildGasStationScene(
         btn.position.set(px - 0.16 + g * 0.16, 0.96, iz + 0.28);
         scene.add(btn);
       }
+
+      placeGltfProp('/models/grab3d/gas-pump.glb', scene, {
+        position: [px, 0.16, iz],
+        targetHeight: 1.95,
+        onLoaded: () => {
+          pumpBase.visible = false;
+          pumpBody.visible = false;
+          pumpTop.visible = false;
+          valance.visible = false;
+          dialFront.visible = false;
+          dialBack.visible = false;
+          holster.visible = false;
+          hose.visible = false;
+        },
+      });
     }
   });
 
   // Wide Rural Forecourt Canopy spanning both Pump Islands
   const canopyRoof = new THREE.Mesh(
-    new THREE.BoxGeometry(13.2, 0.52, 8.2),
+    new THREE.BoxGeometry(13.2, 0.52, 9.2),
     new THREE.MeshStandardMaterial({ color: '#2b303a', roughness: 0.5 }),
   );
-  canopyRoof.position.set(0, 4.9, -14.6);
+  canopyRoof.position.set(0, 4.9, -18.0);
   const canopyFascia = new THREE.Mesh(
-    new THREE.BoxGeometry(13.26, 0.16, 8.26),
+    new THREE.BoxGeometry(13.26, 0.16, 9.26),
     new THREE.MeshStandardMaterial({ color: '#a8332c', roughness: 0.45 }),
   );
-  canopyFascia.position.set(0, 4.72, -14.6);
+  canopyFascia.position.set(0, 4.72, -18.0);
   const ledDownMat = new THREE.MeshBasicMaterial({ color: '#ffebd0' });
-  for (const lz of [-12.6, -16.6]) {
+  for (const lz of [-15.5, -20.5]) {
     for (const lx of [-3.4, 0, 3.4]) {
       const ledPanel = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.1), ledDownMat);
       ledPanel.rotation.x = Math.PI / 2;
@@ -1566,10 +1690,10 @@ export function buildGasStationScene(
     new THREE.PlaneGeometry(4.8, 1.15),
     new THREE.MeshBasicMaterial({ map: createSignTexture('GAS-N-GO', '#1e2738', '#ffb85c') }),
   );
-  signMesh.position.set(0, 4.92, -10.48);
+  signMesh.position.set(0, 4.92, -13.38);
   const pillarMat = new THREE.MeshStandardMaterial({ color: '#c4cad4', metalness: 0.4 });
   for (const px of [-4.6, 4.6]) {
-    for (const pz of [-12.6, -16.6]) {
+    for (const pz of [-15.5, -20.5]) {
       const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 4.8, 10), pillarMat);
       pillar.position.set(px, 2.45, pz);
       scene.add(pillar);
@@ -1581,7 +1705,7 @@ export function buildGasStationScene(
   const fuelPricePbr = createFuelPriceSignPbr();
   for (const tpx of [-13.2, -11.8]) {
     const tPost = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 5.4, 8), pillarMat);
-    tPost.position.set(tpx, 2.7, -19.2);
+    tPost.position.set(tpx, 2.7, -24.2);
     scene.add(tPost);
   }
   const priceBoard = new THREE.Mesh(
@@ -1594,20 +1718,20 @@ export function buildGasStationScene(
       roughness: 0.55,
     }),
   );
-  priceBoard.position.set(-12.5, 4.1, -19.2);
+  priceBoard.position.set(-12.5, 4.1, -24.2);
   const totemTop = new THREE.Mesh(
     new THREE.BoxGeometry(2.85, 0.65, 0.26),
     new THREE.MeshBasicMaterial({ map: createSignTexture('GAS-N-GO', '#1e2738', '#ffb85c') }),
   );
-  totemTop.position.set(-12.5, 5.4, -19.2);
+  totemTop.position.set(-12.5, 5.4, -24.2);
 
   const r9Post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.8, 8), pillarMat);
-  r9Post.position.set(12.5, 1.4, -19.4);
+  r9Post.position.set(12.5, 1.4, -24.4);
   const r9Sign = new THREE.Mesh(
     new THREE.BoxGeometry(1.1, 1.1, 0.06),
     new THREE.MeshBasicMaterial({ map: createSignTexture('ROUTE 9', '#f2f4f7', '#14171c', 'HARLAN CO.') }),
   );
-  r9Sign.position.set(12.5, 2.5, -19.4);
+  r9Sign.position.set(12.5, 2.5, -24.4);
   scene.add(priceBoard, totemTop, r9Post, r9Sign);
 
   const carSharedMats: CarSharedMats = {
@@ -1627,27 +1751,28 @@ export function buildGasStationScene(
   };
   const sharedCarMatSet = new Set<THREE.Material>(Object.values(carSharedMats));
 
-  // Attendant's Parked Car
-  const attendantCar = createModernCar('sedan', '#2b3648', carSharedMats);
+  // Attendant's Parked Police Cruiser
+  const attendantCar = createModernCar('sedan', '#2b3648', carSharedMats, '/models/grab3d/police-car.glb');
   attendantCar.headlight.intensity = 0;
   attendantCar.group.position.set(10.8, 0, -4.0);
   attendantCar.group.rotation.y = Math.PI * 0.5;
   scene.add(attendantCar.group);
   fps.addObstacle(9.7, 11.9, -6.5, -1.5);
 
-  // 8. 3 Concurrent Customer Car Slots + 2D Steering, Free Parking & Gas Pump AI
+  // 8. Concurrent Customer Car Slots (Side Stalls keeping x=-4.2..4.2 clear) + 2D Steering & Pump AI
   const parkingCandidates = [
-    { x: -4.4, z: -9.6 },
-    { x: 1.8, z: -9.6 },
-    { x: -10.6, z: -9.6 },
+    { x: -10.2, z: -9.5 },
+    { x: -6.4, z: -9.5 },
+    { x: 6.4, z: -9.5 },
+    { x: 10.2, z: -9.5 },
   ];
   const carSpots = parkingCandidates.map((p) => ({ x: p.x, z: p.z }));
-  const carSlots: CarSlotState[] = carSpots.map((spot) => ({
-    spot,
+  const carSlots: CarSlotState[] = [0, 1, 2].map((i) => ({
+    spot: carSpots[i]!,
     car: null,
     state: 'none',
     x: -36,
-    z: -16.8,
+    z: -24.0,
     yaw: 0,
     speed: 0,
     waypoints: [],
@@ -1718,7 +1843,7 @@ export function buildGasStationScene(
     cs.car.doorPivot.rotation.y = 0;
 
     cs.x = -34 - slot * 8;
-    cs.z = -19.2;
+    cs.z = -24.0;
     cs.yaw = 0;
     cs.speed = 8.0;
     cs.car.group.position.set(cs.x, 0, cs.z);
@@ -1730,17 +1855,17 @@ export function buildGasStationScene(
     if (takesGas) {
       const pump = findOpenPumpSpot(slot);
       cs.waypoints = [
-        { x: -8.8, z: -19.2 },
+        { x: -8.8, z: -24.0 },
         { x: -7.5, z: pump.z },
         { x: pump.x, z: pump.z },
       ];
       cs.state = 'at_pump';
     } else {
       cs.waypoints = [
-        { x: -13.5, z: -19.2 },
-        { x: -12.5, z: -11.1 },
-        { x: cs.spot.x - 1.8, z: -9.6 },
-        { x: cs.spot.x, z: -9.6 },
+        { x: -13.2, z: -24.0 },
+        { x: -12.5, z: -12.2 },
+        { x: cs.spot.x, z: -12.2 },
+        { x: cs.spot.x, z: cs.spot.z },
       ];
       cs.state = 'driving_in';
     }
@@ -1757,9 +1882,10 @@ export function buildGasStationScene(
     cs.car.targetDoorAngle = 0;
     cs.speed = 3.5;
     cs.waypoints = [
-      { x: Math.max(cs.x + 2.8, 6.8), z: -11.1 },
-      { x: 11.8, z: -19.2 },
-      { x: 36.0, z: -19.2 },
+      { x: cs.x, z: -12.2 },
+      { x: 11.8, z: -12.2 },
+      { x: 12.2, z: -24.0 },
+      { x: 36.0, z: -24.0 },
     ];
     cs.state = 'driving_out';
     cs.onLeft = onLeft;
@@ -1938,20 +2064,13 @@ export function buildGasStationScene(
           if (cs.pumpTimer && cs.pumpTimer > 0) {
             cs.pumpTimer -= dt;
           } else {
-            // Route from pump bay to chosen free parking spot
-            if (cs.z < -13.0 || cs.spot.x < cs.x - 0.5) {
-              cs.waypoints = [
-                { x: 6.8, z: cs.z },
-                { x: 6.8, z: -7.6 },
-                { x: cs.spot.x - 2.2, z: -7.6 },
-                { x: cs.spot.x, z: -9.6 },
-              ];
-            } else {
-              cs.waypoints = [
-                { x: cs.spot.x - 2.0, z: -9.6 },
-                { x: cs.spot.x, z: -9.6 },
-              ];
-            }
+            // Route from pump bay to chosen free side parking spot (keeping x=-4.2..4.2 clear)
+            cs.waypoints = [
+              { x: 6.8, z: cs.z },
+              { x: 6.8, z: -12.2 },
+              { x: cs.spot.x, z: -12.2 },
+              { x: cs.spot.x, z: cs.spot.z },
+            ];
             cs.state = 'driving_in';
           }
         }
@@ -1976,7 +2095,7 @@ export function buildGasStationScene(
           } else if (cs.state === 'driving_in') {
             cs.x = cs.spot.x;
             cs.z = cs.spot.z;
-            cs.yaw = 0;
+            cs.yaw = -Math.PI / 2;
             cs.speed = 0;
             cs.car.group.position.set(cs.x, 0, cs.z);
             cs.car.group.rotation.y = cs.yaw;
@@ -2072,8 +2191,8 @@ export function buildGasStationScene(
       if (!cs.car) continue;
       const c = Math.abs(Math.cos(cs.yaw));
       const s = Math.abs(Math.sin(cs.yaw));
-      const hx = 2.25 * c + 1.02 * s;
-      const hz = 2.25 * s + 1.02 * c;
+      const hx = 2.05 * c + 0.92 * s;
+      const hz = 2.05 * s + 0.92 * c;
       dynamicObstacles.push({
         minX: cs.x - hx,
         maxX: cs.x + hx,
