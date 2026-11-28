@@ -60,12 +60,12 @@ function createNightStationEnvironment(renderer: THREE.WebGLRenderer): THREE.Tex
   );
   envScene.add(dome);
 
-  // Emissive light cards for crisp specular highlights on car paint & wet asphalt
+  // Emissive light cards for crisp specular highlights on car paint, glass & wet asphalt
   const canopyCard = new THREE.Mesh(
     new THREE.PlaneGeometry(14, 6),
     new THREE.MeshBasicMaterial({ color: '#ffd394', side: THREE.DoubleSide }),
   );
-  canopyCard.position.set(0, 8, -14);
+  canopyCard.position.set(0, 8, -13.5);
   canopyCard.rotation.x = Math.PI / 2;
 
   const storeCard = new THREE.Mesh(
@@ -74,7 +74,13 @@ function createNightStationEnvironment(renderer: THREE.WebGLRenderer): THREE.Tex
   );
   storeCard.position.set(0, 6, 2);
   storeCard.rotation.x = Math.PI / 2;
-  envScene.add(canopyCard, storeCard);
+
+  const lotGlowCard = new THREE.Mesh(
+    new THREE.PlaneGeometry(24, 3),
+    new THREE.MeshBasicMaterial({ color: '#425878', side: THREE.DoubleSide }),
+  );
+  lotGlowCard.position.set(0, 3.5, -24);
+  envScene.add(canopyCard, storeCard, lotGlowCard);
 
   const rt = pmrem.fromScene(envScene, 0.04);
   pmrem.dispose();
@@ -89,7 +95,7 @@ export function createEngineRenderer(
     antialias: true,
     powerPreference: 'high-performance',
   });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
   const initW = container.clientWidth || window.innerWidth;
   const initH = container.clientHeight || window.innerHeight;
   renderer.setSize(initW, initH);

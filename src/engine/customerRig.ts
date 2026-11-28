@@ -13,6 +13,14 @@ export type CustomerPhase =
   | 'leaving_to_car'
   | 'driving_out';
 
+let sharedFabricBump: THREE.CanvasTexture | null = null;
+function getSharedFabricBump(): THREE.CanvasTexture {
+  if (!sharedFabricBump) {
+    sharedFabricBump = createFabricMicroBump();
+  }
+  return sharedFabricBump;
+}
+
 export class CustomerRig {
   readonly group = new THREE.Group();
   readonly shadowMesh: THREE.Mesh;
@@ -69,12 +77,17 @@ export class CustomerRig {
   private readonly scratchCol = { x: 0, z: 0 };
 
   // Adaptive AI state machine variables
+  private walkSpeed = 2.25;
   private nervousTimer = 0;
   private fidgetTimer = 0;
+  private watchCheckTimer = 0;
   private glanceAtRadioTimer = 0;
+  private camLookTimer = 0;
   private patienceTimer = 18.0; // Adapts if player delays behind counter
   private isImpatient = false;
+  private displayCheckDone = false;
 
+  private queueIndex = 0;
   private queueOffsetZ = 0;
   private queueTargetX = 0;
 
@@ -84,12 +97,13 @@ export class CustomerRig {
   onEnteredCarToLeave?: () => void;
   private doorTriggeredIn = false;
   private doorTriggeredOut = false;
-  private bathDoorTriggered = false;
+  private bathDoorTriggeredIn = false;
+  private bathDoorTriggeredOut = false;
 
   constructor(scene: THREE.Scene) {
     this.group.userData.interactId = 'customer';
 
-    const fabricBump = createFabricMicroBump();
+    const fabricBump = getSharedFabricBump();
     this.bodyMat = new THREE.MeshStandardMaterial({
       color: '#445566',
       roughness: 0.78,
@@ -394,8 +408,18 @@ export class CustomerRig {
     this.cashMesh.visible = false;
     this.headSnapTimer = 0;
     this.pauseTimer = 0;
+    this.queueIndex = 0;
     this.queueOffsetZ = 0;
     this.queueTargetX = 0;
+    this.patienceTimer = profile?.isRedHerring ? 12.0 : 18.0;
+    this.isImpatient = false;
+    this.nervousTimer = profile?.isRedHerring ? 3.5 : 0;
+    this.fidgetTimer = 0;
+    this.watchCheckTimer = 0;
+    this.glanceAtRadioTimer = 0;
+    this.camLookTimer = 0;
+    this.displayCheckDone = false;
+    this.walkSpeed = 1.95 + Math.random() * 0.55;
 
     if (!profile) {
       this.phase = 'idle_none';
@@ -409,7 +433,8 @@ export class CustomerRig {
     this.walkDist = 0;
     this.doorTriggeredIn = false;
     this.doorTriggeredOut = false;
-    this.bathDoorTriggered = false;
+    this.bathDoorTriggeredIn = false;
+    this.bathDoorTriggeredOut = false;
 
     this.bodyMat.color.set(profile.coatColor);
     this.headMat.color.set(profile.skinColor);
@@ -471,7 +496,8 @@ export class CustomerRig {
     }
 
     const hasTell = (id: string): boolean => profile.tells.some((t) => t.id === id);
-    this.footprintsGroup.visible = hasTell('wet_footprints');
+    // Keep footprints hidden until the customer actually steps inside the store
+    this.footprintsGroup.visible = false;
     this.breathGroup.visible = hasTell('cold_breath');
     this.extraFingerMesh.visible = hasTell('extra_fingers');
     this.shadowMesh.visible = !hasTell('wrong_shadow');
@@ -493,8 +519,9 @@ export class CustomerRig {
   }
 
   beginStoreEntry(slotIndex: number, queueIndex = 0): void {
-    this.queueOffsetZ = queueIndex * 1.5; // Staggered standing in line behind each other
-    this.queueTargetX = queueIndex === 0 ? 0 : (queueIndex % 2 === 1 ? -0.2 : 0.2);
+    this.queueIndex = queueIndex;
+    this.queueOffsetZ = queueIndex * 1.45; // Staggered standing in line behind each other
+    this.queueTargetX = queueIndex === 0 ? 0 : (queueIndex % 2 === 1 ? -0.24 : 0.24);
     this.counterX = this.queueTargetX;
     this.phase = 'wandering';
     this.group.visible = true;
@@ -507,7 +534,7 @@ export class CustomerRig {
 
     // Monsters sometimes linger outside by the pumps staring through the glass
     if (isMonster && Math.random() < 0.55) {
-      wps.push({ x: -1.8, z: -7.5, pauseSec: 2.6, stareYaw: 0 });
+      wps.push({ x: -1.8, z: -7.5, pauseSec: 2.2, stareYaw: 0 });
     }
 
     // Enter front door
@@ -519,25 +546,29 @@ export class CustomerRig {
       wps.push({ x: 3.4, z: -4.0 });
       wps.push({ x: 3.4, z: 5.2 });
       wps.push({ x: 3.4, z: 7.4 });
-      wps.push({ x: 2.2, z: 9.2, pauseSec: 3.0 }); // Linger in bathroom
+      wps.push({ x: 2.2, z: 9.2, pauseSec: 2.6 }); // Linger in bathroom
       wps.push({ x: 3.4, z: 7.4 });
       wps.push({ x: 3.4, z: 4.8 });
     }
 
     // Spooky wall/storage-door stare for monsters
     if (isMonster && Math.random() < 0.65) {
-      wps.push({ x: 5.9, z: 5.4, pauseSec: 2.6, stareYaw: 0 });
+      wps.push({ x: 5.9, z: 5.4, pauseSec: 2.2, stareYaw: 0 });
     }
 
-    // Browse a shelf or cooler & grab item
-    if (slotIndex % 2 === 0) {
+    // Browse a shelf, cooler, or coffee station & grab item (strictly outside counter boundary)
+    if (slotIndex % 3 === 0) {
       wps.push({ x: -2.4, z: -3.8 });
-      wps.push({ x: -2.8, z: -1.2, pauseSec: 1.5 });
+      wps.push({ x: -2.8, z: -1.2, pauseSec: 1.4 });
       wps.push({ x: -3.2, z: -1.2, isGrab: true });
-    } else {
+    } else if (slotIndex % 3 === 1) {
       wps.push({ x: 5.6, z: -3.8 });
-      wps.push({ x: 6.0, z: -0.8, pauseSec: 1.5 });
+      wps.push({ x: 6.0, z: -0.8, pauseSec: 1.4 });
       wps.push({ x: 6.2, z: -0.8, isGrab: true });
+    } else {
+      wps.push({ x: -4.8, z: 0.4, pauseSec: 1.2 });
+      wps.push({ x: -5.2, z: 4.4, pauseSec: 1.5 });
+      wps.push({ x: -3.2, z: -1.2, isGrab: true });
     }
 
     this.waypoints = wps;
@@ -546,18 +577,57 @@ export class CustomerRig {
 
   // Adaptive reaction when radio is playing or static sounds trigger
   triggerRadioReaction(): void {
-    if (this.activeProfile?.isMonster) {
+    if (!this.activeProfile) return;
+    if (this.activeProfile.isMonster) {
       this.glanceAtRadioTimer = 2.4; // Glances towards the counter radio suspiciously
+      this.headSnapTimer = 0.35;
     } else {
       this.fidgetTimer = 1.6; // Human shoppers hum or look around
+      this.nervousTimer = Math.max(this.nervousTimer, 1.8);
+    }
+  }
+
+  // Adaptive reaction when player inspects CCTV, mirror, register, or stares
+  triggerObservationReaction(source: 'cctv' | 'mirror' | 'register' | 'dialogue' | 'stare'): void {
+    if (!this.activeProfile) return;
+    if (this.activeProfile.isMonster) {
+      if (source === 'cctv') {
+        this.camLookTimer = 2.0;
+      } else if (source === 'mirror' || source === 'stare') {
+        this.headSnapTimer = 0.55;
+      } else {
+        this.glanceAtRadioTimer = 1.4;
+      }
+    } else {
+      this.nervousTimer = Math.max(this.nervousTimer, 2.8);
+      this.fidgetTimer = Math.max(this.fidgetTimer, 1.5);
+      if (source === 'stare' || source === 'register') {
+        this.watchCheckTimer = 1.6;
+      }
+    }
+  }
+
+  // Dynamically manifest an escalated mimic tell
+  escalateTell(tellId: string): void {
+    if (tellId === 'cold_breath') {
+      this.breathGroup.visible = true;
+    } else if (tellId === 'cam_silhouette_shift') {
+      this.camShadowFigure.visible = true;
+    } else if (tellId === 'no_blink') {
+      const eyeMat = this.eyeLeft.material as THREE.MeshBasicMaterial;
+      eyeMat.color.set('#f5f7fa');
+      this.eyeLeft.scale.setScalar(1.35);
+      this.eyeRight.scale.setScalar(1.35);
     }
   }
 
   promoteToCounterCenter(queuePos = 0): void {
-    this.queueOffsetZ = queuePos * 1.5;
-    this.queueTargetX = queuePos === 0 ? 0 : (queuePos % 2 === 1 ? -0.2 : 0.2);
+    this.queueIndex = queuePos;
+    this.queueOffsetZ = queuePos * 1.45;
+    this.queueTargetX = queuePos === 0 ? 0 : (queuePos % 2 === 1 ? -0.24 : 0.24);
     this.counterX = this.queueTargetX;
-    const targetZ = 1.55 - this.queueOffsetZ;
+    const targetZ = Math.min(1.65, 1.55 - this.queueOffsetZ);
+
     if (this.phase === 'at_counter' || this.phase === 'walking_to_counter') {
       this.phase = 'walking_to_counter';
       this.waypoints = [{ x: this.counterX, z: targetZ }];
@@ -568,6 +638,7 @@ export class CustomerRig {
   startLeaving(): void {
     if (!this.activeProfile) return;
     this.phase = 'leaving_to_car';
+    this.footprintsGroup.visible = false;
     this.counterItemMesh.visible = false;
     this.cashMesh.visible = false;
     this.carriedItemMesh.visible = true;
@@ -579,10 +650,28 @@ export class CustomerRig {
     this.wpIndex = 0;
   }
 
-  update(dt: number, elapsed: number, playerPos: THREE.Vector3, fps: FpsController): void {
+  private enforceCounterBoundary(x: number, z: number): { x: number; z: number } {
+    // Employee-only area behind the counter: z > 1.80, -2.95 < x < 2.95
+    if (z > 1.8 && x > -2.95 && x < 2.95) {
+      return { x, z: 1.78 };
+    }
+    return { x, z };
+  }
+
+  update(
+    dt: number,
+    elapsed: number,
+    playerPos: THREE.Vector3,
+    fps: FpsController,
+    siblingPositions?: readonly THREE.Vector3[],
+  ): void {
     if (!this.activeProfile) return;
     const damp = 1 - Math.exp(-9 * dt);
     let moving = false;
+
+    if (this.nervousTimer > 0) this.nervousTimer = Math.max(0, this.nervousTimer - dt);
+    if (this.watchCheckTimer > 0) this.watchCheckTimer = Math.max(0, this.watchCheckTimer - dt);
+    if (this.camLookTimer > 0) this.camLookTimer = Math.max(0, this.camLookTimer - dt);
 
     // Periodic 180-deg head snap for monsters while wandering
     if (this.activeProfile.isMonster && this.phase === 'wandering') {
@@ -591,8 +680,8 @@ export class CustomerRig {
       } else if (Math.random() < dt * 0.22) {
         this.headSnapTimer = 0.85;
       }
-    } else {
-      this.headSnapTimer = 0;
+    } else if (this.headSnapTimer > 0) {
+      this.headSnapTimer = Math.max(0, this.headSnapTimer - dt);
     }
 
     if (
@@ -636,15 +725,31 @@ export class CustomerRig {
             }
           } else {
             moving = true;
-            const speed = 2.25;
-            const step = Math.min(dist, speed * dt);
-            const nx = this.group.position.x + (dx / dist) * step;
-            const nz = this.group.position.z + (dz / dist) * step;
+            const step = Math.min(dist, this.walkSpeed * dt);
+            let nx = this.group.position.x + (dx / dist) * step;
+            let nz = this.group.position.z + (dz / dist) * step;
+
+            // Soft NPC-to-NPC separation so concurrent shoppers never clip
+            if (siblingPositions) {
+              for (let s = 0; s < siblingPositions.length; s++) {
+                const other = siblingPositions[s]!;
+                if (other === this.group.position) continue;
+                const ox = nx - other.x;
+                const oz = nz - other.z;
+                const od = Math.hypot(ox, oz);
+                if (od > 0.001 && od < 0.85) {
+                  const push = (0.85 - od) * 0.45;
+                  nx += (ox / od) * push;
+                  nz += (oz / od) * push;
+                }
+              }
+            }
 
             if (nz > -5.5 && nz < 11.4) {
               fps.resolveCircleCollision(nx, nz, 0.32, this.scratchCol, false, true);
-              this.group.position.x = this.scratchCol.x;
-              this.group.position.z = this.scratchCol.z;
+              const clamped = this.enforceCounterBoundary(this.scratchCol.x, this.scratchCol.z);
+              this.group.position.x = clamped.x;
+              this.group.position.z = clamped.z;
             } else {
               this.group.position.x = nx;
               this.group.position.z = nz;
@@ -657,15 +762,28 @@ export class CustomerRig {
             this.bodyYaw += diff * Math.min(1, dt * 8);
             this.group.rotation.y = this.bodyYaw;
 
-            if (!this.doorTriggeredIn && this.phase === 'wandering' && this.group.position.z > -6.5) {
+            if (!this.doorTriggeredIn && this.phase === 'wandering' && this.group.position.z > -6.8) {
               this.doorTriggeredIn = true;
+              if (this.activeProfile.tells.some((t) => t.id === 'wet_footprints')) {
+                this.footprintsGroup.visible = true;
+              }
               this.onDoorCross?.();
             }
-            if (!this.bathDoorTriggered && this.group.position.z > 6.3 && this.group.position.x < 4.7) {
-              this.bathDoorTriggered = true;
+            if (!this.bathDoorTriggeredIn && this.group.position.z > 5.8 && this.group.position.x < 4.7) {
+              this.bathDoorTriggeredIn = true;
               this.onBathroomDoorCross?.();
             }
-            if (!this.doorTriggeredOut && this.phase === 'leaving_to_car' && this.group.position.z < -5.2) {
+            if (
+              this.bathDoorTriggeredIn &&
+              !this.bathDoorTriggeredOut &&
+              this.group.position.z < 6.8 &&
+              this.group.position.x < 4.7 &&
+              this.wpIndex > 4
+            ) {
+              this.bathDoorTriggeredOut = true;
+              this.onBathroomDoorCross?.();
+            }
+            if (!this.doorTriggeredOut && this.phase === 'leaving_to_car' && this.group.position.z < -5.3) {
               this.doorTriggeredOut = true;
               this.onDoorCross?.();
             }
@@ -682,7 +800,7 @@ export class CustomerRig {
       if (this.grabTimer > 0.55) this.carriedItemMesh.visible = true;
       if (this.grabTimer >= 1.15) {
         this.phase = 'walking_to_counter';
-        const lineZ = 1.55 - this.queueOffsetZ;
+        const lineZ = Math.min(1.65, 1.55 - this.queueOffsetZ);
         this.waypoints = [
           { x: this.group.position.x > 0 ? 2.2 : -2.2, z: 0.8 },
           { x: this.counterX, z: lineZ },
@@ -702,33 +820,66 @@ export class CustomerRig {
         this.isImpatient = true;
       }
 
+      // If delayed very long while waiting at front, step aside briefly to check the roller grill
+      if (this.queueIndex === 0 && this.patienceTimer < -9 && !this.displayCheckDone) {
+        this.displayCheckDone = true;
+        this.phase = 'walking_to_counter';
+        this.waypoints = [
+          { x: 1.55, z: 1.35, pauseSec: 2.0, stareYaw: 0 },
+          { x: this.counterX, z: 1.55 },
+        ];
+        this.wpIndex = 0;
+        return;
+      }
+
+      const isFront = this.queueIndex === 0;
       this.reachT = Math.min(1, this.reachT + dt * 2.0);
       const rEase = 1 - Math.pow(1 - this.reachT, 2);
-      if (this.reachT > 0.65) {
+      if (isFront && this.reachT > 0.65) {
         this.carriedItemMesh.visible = false;
         this.counterItemMesh.visible = true;
         this.cashMesh.visible = true;
+      } else {
+        this.carriedItemMesh.visible = true;
+        this.counterItemMesh.visible = false;
+        this.cashMesh.visible = false;
       }
 
-      const breathSpeed = this.isImpatient ? 3.4 : 2.0;
+      const isNervous = this.isImpatient || this.nervousTimer > 0;
+      const breathSpeed = isNervous ? 3.4 : 2.0;
       const breath = Math.sin(elapsed * breathSpeed);
-      const sway = Math.sin(elapsed * 0.85) * (this.isImpatient ? 0.038 : 0.018);
+      const sway = Math.sin(elapsed * (isNervous ? 1.45 : 0.85)) * (isNervous ? 0.038 : 0.018);
       this.pelvisGroup.position.y = 0.86 + breath * 0.006;
       this.torsoGroup.scale.set(1 + breath * 0.012, 1, 1 + breath * 0.014);
       this.torsoGroup.rotation.y += (sway - this.torsoGroup.rotation.y) * damp;
       this.torsoGroup.rotation.z += (sway * 0.5 - this.torsoGroup.rotation.z) * damp;
 
-      // Impatient fidgeting: taps foot, shifts weight
-      if (this.isImpatient) {
+      // Impatient / nervous fidgeting: taps foot, checks wristwatch
+      if (isNervous) {
         this.fidgetTimer += dt;
         const footTap = Math.sin(this.fidgetTimer * 12) * 0.12;
         this.ankleR.rotation.x += (footTap - this.ankleR.rotation.x) * damp;
+        if (this.watchCheckTimer <= 0 && Math.sin(this.fidgetTimer * 0.9) > 0.95) {
+          this.watchCheckTimer = 1.5;
+        }
       }
 
-      this.shoulderL.rotation.x += (-0.06 + breath * 0.02 - this.shoulderL.rotation.x) * damp;
-      this.elbowL.rotation.x += (-0.18 - this.elbowL.rotation.x) * damp;
-      this.shoulderR.rotation.x += (-1.08 * rEase - this.shoulderR.rotation.x) * damp;
-      this.elbowR.rotation.x += (-0.35 * rEase - this.elbowR.rotation.x) * damp;
+      if (this.watchCheckTimer > 0) {
+        // Raise left forearm to check wristwatch
+        this.shoulderL.rotation.x += (-0.75 - this.shoulderL.rotation.x) * damp;
+        this.elbowL.rotation.x += (-1.15 - this.elbowL.rotation.x) * damp;
+      } else {
+        this.shoulderL.rotation.x += (-0.06 + breath * 0.02 - this.shoulderL.rotation.x) * damp;
+        this.elbowL.rotation.x += (-0.18 - this.elbowL.rotation.x) * damp;
+      }
+
+      if (isFront) {
+        this.shoulderR.rotation.x += (-1.08 * rEase - this.shoulderR.rotation.x) * damp;
+        this.elbowR.rotation.x += (-0.35 * rEase - this.elbowR.rotation.x) * damp;
+      } else {
+        this.shoulderR.rotation.x += (-0.55 - this.shoulderR.rotation.x) * damp;
+        this.elbowR.rotation.x += (-0.72 - this.elbowR.rotation.x) * damp;
+      }
     }
 
     if (moving) {
@@ -758,15 +909,21 @@ export class CustomerRig {
       this.ankleR.rotation.x += (0 - this.ankleR.rotation.x) * damp;
     }
 
-    // Head tracking / adaptive radio glance / 180-deg monster snap
+    // Head tracking / adaptive radio glance / CCTV camera look / 180-deg monster snap
     let targetYaw = 0;
     let targetPitch = 0;
     if (this.headSnapTimer > 0) {
       targetYaw = Math.PI;
+    } else if (this.camLookTimer > 0) {
+      targetYaw = 0.65;
+      targetPitch = -0.38; // Glances up toward the ceiling CCTV camera
     } else if (this.glanceAtRadioTimer > 0) {
       this.glanceAtRadioTimer -= dt;
       targetYaw = -0.72; // Suspiciously glaring at the radio on the counter
       targetPitch = -0.15;
+    } else if (this.watchCheckTimer > 0 && this.phase === 'at_counter') {
+      targetYaw = -0.35;
+      targetPitch = 0.35;
     } else if (this.phase === 'at_counter') {
       const dx = playerPos.x - this.group.position.x;
       const dz = playerPos.z - this.group.position.z;
