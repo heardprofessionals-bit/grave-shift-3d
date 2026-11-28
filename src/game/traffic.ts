@@ -25,9 +25,7 @@ export interface SlotTrafficState {
  * synchronization, and exit ordering so cars never overlap or block each other.
  */
 export class TrafficManager {
-  // Reserve front-to-back (rightmost stall first) so earlier customers exit cleanly.
   private readonly gasStation: GasStationScene;
-  private readonly spawnOrder = [1, 0, 2];
   private readonly slots: SlotTrafficState[] = [];
   private entryCooldown = 0;
   private exitCooldown = 0;
@@ -57,30 +55,17 @@ export class TrafficManager {
   }
 
   /**
-   * Returns the next slot index that is safe to spawn a car into, or null if
-   * the approach lane or downstream stalls would cause a conflict.
+   * Returns an open slot index that is safe to spawn a car into, or null if
+   * entry cooldown is active or all stalls are occupied.
    */
   acquireNextEntrySlot(): number | null {
     if (this.entryCooldown > 0) return null;
 
-    for (const slotIdx of this.spawnOrder) {
-      const candidate = this.slots[slotIdx];
-      if (!candidate || candidate.phase !== 'empty') continue;
+    const openSlots = this.slots.filter((s) => s.phase === 'empty');
+    if (openSlots.length === 0) return null;
 
-      // Ensure no car in a more-left stall (smaller x) is occupying the approach path.
-      const blockedByLeftCar = this.slots.some(
-        (other) =>
-          other.slot !== slotIdx &&
-          other.phase !== 'empty' &&
-          other.phase !== 'driving_out' &&
-          other.spotX < candidate.spotX,
-      );
-      if (blockedByLeftCar) continue;
-
-      return slotIdx;
-    }
-
-    return null;
+    const pick = openSlots[Math.floor(Math.random() * openSlots.length)]!;
+    return pick.slot;
   }
 
   startEntry(
@@ -93,11 +78,9 @@ export class TrafficManager {
     const st = this.slots[slot];
     if (!st) return;
 
-    // Only allow fueling at the pump if this stall is ahead of pumpTargetX (-2.2)
-    // and no other car is currently fueling.
+    // Any slot can fuel at an available pump before parking or exiting.
     const pumpBusy = this.slots.some((other) => other.takesGas && other.phase === 'driving_in');
-    const canFuelCleanly = st.spotX > -2.2 && !pumpBusy;
-    const takesGas = preferGas && canFuelCleanly;
+    const takesGas = preferGas && !pumpBusy;
 
     st.phase = 'driving_in';
     st.timer = 0;
@@ -158,16 +141,6 @@ export class TrafficManager {
         }
       } else if (st.phase === 'waiting_to_exit') {
         if (this.exitCooldown > 0) continue;
-
-        // Wait until no car in a more-right stall (larger x) is still parked or boarding.
-        const blockedAhead = this.slots.some(
-          (other) =>
-            other.slot !== st.slot &&
-            other.spotX > st.spotX &&
-            other.phase !== 'empty' &&
-            other.phase !== 'driving_out',
-        );
-        if (blockedAhead) continue;
 
         st.phase = 'driving_out';
         this.exitCooldown = 1.25;
