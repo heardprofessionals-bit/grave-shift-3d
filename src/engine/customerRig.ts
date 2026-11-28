@@ -68,6 +68,9 @@ export class CustomerRig {
   private counterX = 0;
   private readonly scratchCol = { x: 0, z: 0 };
 
+  private queueOffsetZ = 0;
+  private queueTargetX = 0;
+
   onDoorCross?: () => void;
   onBathroomDoorCross?: () => void;
   onArrivedAtCounter?: (rig: CustomerRig) => void;
@@ -384,6 +387,8 @@ export class CustomerRig {
     this.cashMesh.visible = false;
     this.headSnapTimer = 0;
     this.pauseTimer = 0;
+    this.queueOffsetZ = 0;
+    this.queueTargetX = 0;
 
     if (!profile) {
       this.phase = 'idle_none';
@@ -480,8 +485,10 @@ export class CustomerRig {
     cashMat.color.set(hasTell('wrong_currency') ? '#9e4c4c' : '#708c69');
   }
 
-  beginStoreEntry(slotIndex: number, counterOffsetX = 0): void {
-    this.counterX = counterOffsetX;
+  beginStoreEntry(slotIndex: number, queueIndex = 0): void {
+    this.queueOffsetZ = queueIndex * 1.5; // Staggered standing in line behind each other
+    this.queueTargetX = queueIndex === 0 ? 0 : (queueIndex % 2 === 1 ? -0.2 : 0.2);
+    this.counterX = this.queueTargetX;
     this.phase = 'wandering';
     this.group.visible = true;
     this.group.position.set(this.carSpot.x, 0, this.carSpot.z + 1.3);
@@ -530,11 +537,14 @@ export class CustomerRig {
     this.wpIndex = 0;
   }
 
-  promoteToCounterCenter(): void {
-    this.counterX = 0;
-    if (this.phase === 'at_counter') {
+  promoteToCounterCenter(queuePos = 0): void {
+    this.queueOffsetZ = queuePos * 1.5;
+    this.queueTargetX = queuePos === 0 ? 0 : (queuePos % 2 === 1 ? -0.2 : 0.2);
+    this.counterX = this.queueTargetX;
+    const targetZ = 1.55 - this.queueOffsetZ;
+    if (this.phase === 'at_counter' || this.phase === 'walking_to_counter') {
       this.phase = 'walking_to_counter';
-      this.waypoints = [{ x: 0, z: 1.55 }];
+      this.waypoints = [{ x: this.counterX, z: targetZ }];
       this.wpIndex = 0;
     }
   }
@@ -616,7 +626,7 @@ export class CustomerRig {
             const nz = this.group.position.z + (dz / dist) * step;
 
             if (nz > -5.5 && nz < 11.4) {
-              fps.resolveCircleCollision(nx, nz, 0.32, this.scratchCol, false);
+              fps.resolveCircleCollision(nx, nz, 0.32, this.scratchCol, false, true);
               this.group.position.x = this.scratchCol.x;
               this.group.position.z = this.scratchCol.z;
             } else {
@@ -656,9 +666,10 @@ export class CustomerRig {
       if (this.grabTimer > 0.55) this.carriedItemMesh.visible = true;
       if (this.grabTimer >= 1.15) {
         this.phase = 'walking_to_counter';
+        const lineZ = 1.55 - this.queueOffsetZ;
         this.waypoints = [
           { x: this.group.position.x > 0 ? 2.2 : -2.2, z: 0.8 },
-          { x: this.counterX, z: 1.55 },
+          { x: this.counterX, z: lineZ },
         ];
         this.wpIndex = 0;
       }

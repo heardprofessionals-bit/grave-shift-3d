@@ -49,12 +49,20 @@ export class FpsController {
     radius: number,
     out: { x: number; z: number },
     clampToStore = false,
+    isNpc = false,
   ): void {
     let nx = x;
     let nz = z;
     if (clampToStore) {
       nx = Math.max(this.roomBounds.minX + radius, Math.min(this.roomBounds.maxX - radius, nx));
       nz = Math.max(this.roomBounds.minZ + radius, Math.min(this.roomBounds.maxZ - radius, nz));
+    }
+
+    // Strict boundary for NPCs: Behind the counter (z > 2.2, -2.9 < x < 2.9) is exclusively for the player!
+    if (isNpc) {
+      if (nz > 2.0 && nx > -2.8 && nx < 2.8) {
+        nz = 1.95 - radius;
+      }
     }
 
     for (let pass = 0; pass < 2; pass++) {

@@ -17,11 +17,21 @@ export interface CctvCameraInfo {
 
 export type CarVariant = 'sedan' | 'suv' | 'pickup' | 'ev';
 
-interface CarSlotState {
+export interface CarSlotState {
   spot: { x: number; z: number };
-  car: { group: THREE.Group; headlight: THREE.SpotLight } | null;
-  state: 'none' | 'driving_in' | 'parked' | 'driving_out';
+  car: {
+    group: THREE.Group;
+    headlight: THREE.SpotLight;
+    doorPivot: THREE.Group;
+    driverFig: THREE.Group;
+    hasDriver: boolean;
+    doorOpenAngle: number;
+    targetDoorAngle: number;
+  } | null;
+  state: 'none' | 'driving_in' | 'at_pump' | 'parked' | 'driving_out';
   x: number;
+  isPumping?: boolean;
+  pumpTimer?: number;
   onParked?: () => void;
   onLeft?: () => void;
 }
@@ -32,10 +42,13 @@ export interface GasStationScene {
   carSpots: { x: number; z: number }[];
   triggerDoorSwing: () => void;
   triggerBathroomDoorSwing: () => void;
+  setCarDriverVisible: (slot: number, visible: boolean) => void;
+  setCarDoorOpen: (slot: number, open: boolean) => void;
   startCarDriveIn: (
     slot: number,
     variant: CarVariant,
     color: string,
+    takesGas: boolean,
     onParked: () => void,
   ) => void;
   startCarDriveOut: (slot: number, onLeft: () => void) => void;
@@ -89,7 +102,15 @@ function createSignTexture(text: string, bg: string, fg: string, sub?: string): 
 function createModernCar(
   variant: CarVariant,
   paintColor: string,
-): { group: THREE.Group; headlight: THREE.SpotLight } {
+): {
+  group: THREE.Group;
+  headlight: THREE.SpotLight;
+  doorPivot: THREE.Group;
+  driverFig: THREE.Group;
+  hasDriver: boolean;
+  doorOpenAngle: number;
+  targetDoorAngle: number;
+} {
   const group = new THREE.Group();
   const bodyMat = new THREE.MeshStandardMaterial({
     color: paintColor,
@@ -99,13 +120,15 @@ function createModernCar(
   const glassMat = new THREE.MeshPhysicalMaterial({
     color: '#0e1622',
     roughness: 0.08,
-    metalness: 0.4,
+    metalness: 0.15,
     transparent: true,
-    opacity: 0.78,
+    opacity: 0.42, // Clear enough to clearly see the driver sitting inside!
+    transmission: 0.5,
   });
   const trimMat = new THREE.MeshStandardMaterial({ color: '#171a20', roughness: 0.65 });
   const alloyMat = new THREE.MeshStandardMaterial({ color: '#dce2ec', metalness: 0.88, roughness: 0.2 });
   const caliperMat = new THREE.MeshStandardMaterial({ color: '#b52828', roughness: 0.35 });
+  const interiorMat = new THREE.MeshStandardMaterial({ color: '#22252a', roughness: 0.85 });
 
   const bodyLen = variant === 'pickup' ? 5.2 : variant === 'suv' ? 4.7 : 4.5;
   const bodyH = variant === 'suv' || variant === 'pickup' ? 0.72 : 0.56;
@@ -121,15 +144,67 @@ function createModernCar(
   cabin.castShadow = true;
   group.add(cabin);
 
-  const seatMat = new THREE.MeshStandardMaterial({ color: '#1b1d22', roughness: 0.9 });
-  const dash = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.26, 1.35), seatMat);
-  dash.position.set(cabin.position.x + cabinLen * 0.28, 0.96, 0);
-  group.add(dash);
+  // Interior: Dashboard, Steering wheel, and Dual Front Seats
+  const dash = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.28, 1.4), interiorMat);
+  dash.position.set(cabin.position.x + cabinLen * 0.3, 0.94, 0);
+  const steeringCol = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.22, 8), trimMat);
+  steeringCol.rotation.z = -0.55;
+  steeringCol.position.set(cabin.position.x + cabinLen * 0.18, 0.98, 0.38);
+  const steeringWheel = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.02, 8, 16), trimMat);
+  steeringWheel.rotation.y = Math.PI / 2;
+  steeringWheel.rotation.x = 0.55;
+  steeringWheel.position.copy(steeringCol.position);
+  group.add(dash, steeringCol, steeringWheel);
 
-  const windshield = new THREE.Mesh(new THREE.BoxGeometry(0.08, cabinH * 0.9, 1.54), glassMat);
+  for (const sz of [-0.38, 0.38]) {
+    const seatBottom = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.16, 0.46), interiorMat);
+    seatBottom.position.set(cabin.position.x - cabinLen * 0.05, 0.66, sz);
+    const seatBack = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.54, 0.44), interiorMat);
+    seatBack.position.set(cabin.position.x - cabinLen * 0.22, 0.96, sz);
+    seatBack.rotation.z = -0.14;
+    group.add(seatBottom, seatBack);
+  }
+
+  // Seated Driver Figure (visible through the clear glass)
+  const driverFig = new THREE.Group();
+  const driverMat = new THREE.MeshStandardMaterial({ color: '#384355', roughness: 0.8 });
+  const driverHeadMat = new THREE.MeshStandardMaterial({ color: '#cf9e7e', roughness: 0.6 });
+  const dTorso = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.45, 0.36), driverMat);
+  dTorso.position.set(0, 0.95, 0);
+  const dHead = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 10), driverHeadMat);
+  dHead.position.set(0, 1.25, 0);
+  const dArmL = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.32, 6), driverMat);
+  dArmL.position.set(0.14, 1.0, 0.18);
+  dArmL.rotation.z = -Math.PI / 3;
+  driverFig.add(dTorso, dHead, dArmL);
+  driverFig.position.set(cabin.position.x - cabinLen * 0.05, 0, 0.38);
+  group.add(driverFig);
+
+  // Front Windshield & Rear Window
+  const windshield = new THREE.Mesh(new THREE.BoxGeometry(0.08, cabinH * 0.92, 1.54), glassMat);
   windshield.position.set(cabin.position.x + cabinLen * 0.48, cabin.position.y, 0);
   windshield.rotation.z = 0.38;
-  group.add(windshield);
+  const rearGlass = new THREE.Mesh(new THREE.BoxGeometry(0.08, cabinH * 0.88, 1.54), glassMat);
+  rearGlass.position.set(cabin.position.x - cabinLen * 0.48, cabin.position.y, 0);
+  rearGlass.rotation.z = -0.32;
+  group.add(windshield, rearGlass);
+
+  // Passenger & Driver Side Glass
+  const sideGlassRight = new THREE.Mesh(new THREE.BoxGeometry(cabinLen * 0.72, cabinH * 0.68, 0.05), glassMat);
+  sideGlassRight.position.set(cabin.position.x, cabin.position.y + 0.04, -0.82);
+  group.add(sideGlassRight);
+
+  // Realistic Opening Driver Door Pivot (hinged at front of door)
+  const doorPivot = new THREE.Group();
+  doorPivot.position.set(cabin.position.x + cabinLen * 0.22, 0.54, 0.84);
+  const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(cabinLen * 0.55, bodyH + cabinH * 0.75, 0.08), bodyMat);
+  doorPanel.position.set(-cabinLen * 0.275, (bodyH + cabinH * 0.75) * 0.35, 0);
+  const doorWindow = new THREE.Mesh(new THREE.BoxGeometry(cabinLen * 0.5, cabinH * 0.64, 0.04), glassMat);
+  doorWindow.position.set(-cabinLen * 0.275, cabinH * 0.7, 0);
+  const doorHandle = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 0.06), trimMat);
+  doorHandle.position.set(-cabinLen * 0.45, 0.36, 0.04);
+  doorPivot.add(doorPanel, doorWindow, doorHandle);
+  group.add(doorPivot);
 
   const grille = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.28, 1.35), trimMat);
   grille.position.set(bodyLen * 0.5 + 0.01, 0.48, 0);
@@ -178,6 +253,20 @@ function createModernCar(
   group.add(taillight);
 
   const headlight = new THREE.SpotLight('#eef7ff', 4.5, 28, Math.PI / 5, 0.5);
+  headlight.position.set(bodyLen * 0.5 + 0.1, 0.6, 0);
+  headlight.target.position.set(bodyLen * 0.5 + 10, 0.35, 0);
+  group.add(headlight, headlight.target);
+
+  return {
+    group,
+    headlight,
+    doorPivot,
+    driverFig,
+    hasDriver: true,
+    doorOpenAngle: 0,
+    targetDoorAngle: 0,
+  };
+}
   headlight.position.set(bodyLen * 0.5 + 0.1, 0.6, 0);
   headlight.target.position.set(bodyLen * 0.5 + 10, 0.35, 0);
   group.add(headlight, headlight.target);
@@ -655,14 +744,21 @@ export function buildGasStationScene(
     new THREE.MeshStandardMaterial({ color: '#2b3038', roughness: 0.7 }),
   );
   outdoorTrash.position.set(-1.6, 0.42, -6.55);
-  scene.add(iceChest, vending, outdoorTrash);
+
+  // Large Dumpster in back-left lot
+  const dumpsterMat = new THREE.MeshStandardMaterial({ color: '#274338', roughness: 0.7 });
+  const dumpster = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.4, 1.5), dumpsterMat);
+  dumpster.position.set(-12.8, 0.7, -5.5);
+  dumpster.castShadow = true;
+  scene.add(iceChest, vending, outdoorTrash, dumpster);
   fps.addObstacle(-4.0, -2.4, -7.0, -6.1);
   fps.addObstacle(2.8, 4.0, -7.0, -6.1);
   fps.addObstacle(-1.9, -1.3, -6.9, -6.2);
+  fps.addObstacle(-14.2, -11.4, -6.4, -4.6);
 
   const asphaltPbr = createWetAsphaltPbr();
   const road = new THREE.Mesh(
-    new THREE.PlaneGeometry(76, 36),
+    new THREE.PlaneGeometry(90, 48),
     new THREE.MeshStandardMaterial({
       map: asphaltPbr.map,
       bumpMap: asphaltPbr.bumpMap,
@@ -673,8 +769,31 @@ export function buildGasStationScene(
     }),
   );
   road.rotation.x = -Math.PI / 2;
-  road.position.set(0, -0.02, -17);
+  road.position.set(0, -0.02, -18);
   scene.add(road);
+
+  // Painted Parking Stall Lines
+  const lineMat = new THREE.MeshBasicMaterial({ color: '#d9c879', opacity: 0.75, transparent: true });
+  for (const lx of [-9.2, -6.2, -3.2, 0.2, 3.2]) {
+    const line = new THREE.Mesh(new THREE.PlaneGeometry(0.12, 4.2), lineMat);
+    line.rotation.x = -Math.PI / 2;
+    line.position.set(lx, 0.01, -9.6);
+    scene.add(line);
+  }
+
+  // Exterior Lot Light Poles
+  const poleMat = new THREE.MeshStandardMaterial({ color: '#3a414e', metalness: 0.7, roughness: 0.3 });
+  const lotLightFixtureMat = new THREE.MeshBasicMaterial({ color: '#fff3d1' });
+  for (const lpx of [-14.5, 14.5]) {
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 6.2, 10), poleMat);
+    pole.position.set(lpx, 3.1, -15.5);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.1, 0.12), poleMat);
+    arm.position.set(lpx > 0 ? lpx - 0.6 : lpx + 0.6, 6.15, -15.5);
+    const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.1, 0.3), lotLightFixtureMat);
+    lamp.position.set(lpx > 0 ? lpx - 1.2 : lpx + 1.2, 6.1, -15.5);
+    scene.add(pole, arm, lamp);
+    fps.addObstacle(lpx - 0.3, lpx + 0.3, -15.8, -15.2);
+  }
 
   const island = new THREE.Mesh(
     new THREE.BoxGeometry(8.4, 0.18, 1.8),
@@ -698,6 +817,14 @@ export function buildGasStationScene(
     pump.position.set(px, 0.88, -13.5);
     const dial = new THREE.Mesh(
       new THREE.PlaneGeometry(0.46, 0.34),
+      new THREE.MeshBasicMaterial({ color: '#b8ffcf' }),
+    );
+    dial.position.set(px, 1.25, -13.21);
+    const hose = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.025, 6, 12, Math.PI), hoseMat);
+    hose.position.set(px + 0.36, 0.95, -13.5);
+    hose.rotation.z = -Math.PI / 2;
+    scene.add(pump, dial, hose);
+  }
       new THREE.MeshBasicMaterial({ color: '#b8ffcf' }),
     );
     dial.position.set(px, 1.25, -13.21);
@@ -744,7 +871,7 @@ export function buildGasStationScene(
   scene.add(attendantCar.group);
   fps.addObstacle(9.7, 11.9, -6.5, -1.5);
 
-  // 8. 3 Concurrent Customer Car Slots
+  // 8. 3 Concurrent Customer Car Slots + Gas Pump Queuing Simulation
   const carSpots = [
     { x: -4.4, z: -9.6 },
     { x: 1.8, z: -9.6 },
@@ -754,23 +881,41 @@ export function buildGasStationScene(
     spot,
     car: null,
     state: 'none',
-    x: -30,
+    x: -36,
   }));
+
+  const setCarDriverVisible = (slot: number, visible: boolean): void => {
+    const cs = carSlots[slot];
+    if (cs && cs.car) {
+      cs.car.driverFig.visible = visible;
+      cs.car.hasDriver = visible;
+    }
+  };
+
+  const setCarDoorOpen = (slot: number, open: boolean): void => {
+    const cs = carSlots[slot];
+    if (cs && cs.car) {
+      cs.car.targetDoorAngle = open ? 0.95 : 0;
+    }
+  };
 
   const startCarDriveIn = (
     slot: number,
     variant: CarVariant,
     color: string,
+    takesGas: boolean,
     onParked: () => void,
   ): void => {
     const cs = carSlots[slot];
     if (!cs) return;
     if (cs.car) scene.remove(cs.car.group);
     cs.car = createModernCar(variant, color);
-    cs.x = -28 - slot * 3;
-    cs.car.group.position.set(cs.x, 0, cs.spot.z);
+    cs.x = -38 - slot * 9;
+    cs.car.group.position.set(cs.x, 0, takesGas ? -13.5 : cs.spot.z);
     scene.add(cs.car.group);
-    cs.state = 'driving_in';
+    cs.isPumping = takesGas;
+    cs.pumpTimer = takesGas ? 3.5 : 0;
+    cs.state = takesGas ? 'at_pump' : 'driving_in';
     cs.onParked = onParked;
   };
 
@@ -781,6 +926,7 @@ export function buildGasStationScene(
       return;
     }
     cs.car.headlight.intensity = 4.5;
+    cs.car.targetDoorAngle = 0;
     cs.state = 'driving_out';
     cs.onLeft = onLeft;
   };
@@ -908,26 +1054,98 @@ export function buildGasStationScene(
       bathDoorPivot.rotation.y = 0;
     }
 
-    for (const cs of carSlots) {
+    // Animate Cars with Collision Avoidance & Pump Fueling
+    for (let i = 0; i < carSlots.length; i++) {
+      const cs = carSlots[i]!;
       if (!cs.car) continue;
-      if (cs.state === 'driving_in') {
-        const dist = cs.spot.x - cs.x;
-        const speed = Math.max(2.5, Math.min(11.0, dist * 0.9));
-        cs.x += speed * dt;
-        cs.car.group.position.x = cs.x;
-        if (cs.x >= cs.spot.x - 0.05) {
-          cs.x = cs.spot.x;
+
+      // Smooth Car Door Rotation
+      cs.car.doorOpenAngle += (cs.car.targetDoorAngle - cs.car.doorOpenAngle) * Math.min(1, dt * 6.0);
+      cs.car.doorPivot.rotation.y = cs.car.doorOpenAngle;
+
+      if (cs.state === 'at_pump') {
+        // Vehicle driving up to the pump island to get gas
+        const pumpTargetX = -2.2;
+        let carAheadX = 999;
+        for (let j = 0; j < carSlots.length; j++) {
+          if (i !== j && carSlots[j]!.car && Math.abs(carSlots[j]!.car!.group.position.z - (-13.5)) < 1.5) {
+            const ox = carSlots[j]!.x;
+            if (ox > cs.x && ox < carAheadX) carAheadX = ox;
+          }
+        }
+
+        const safeDist = carAheadX - cs.x;
+        if (safeDist > 6.2 && cs.x < pumpTargetX) {
+          const speed = Math.max(2.0, Math.min(8.0, (pumpTargetX - cs.x) * 0.8));
+          cs.x += speed * dt;
           cs.car.group.position.x = cs.x;
+        } else if (cs.x >= pumpTargetX - 0.1) {
+          cs.x = pumpTargetX;
+          cs.car.group.position.x = cs.x;
+          // Fueling timer
+          if (cs.pumpTimer && cs.pumpTimer > 0) {
+            cs.pumpTimer -= dt;
+          } else {
+            // Done fueling! Transition to driving to parking spot
+            cs.state = 'driving_in';
+          }
+        }
+      } else if (cs.state === 'driving_in') {
+        // Car moving toward parking stall with anti-collision spacing
+        const targetX = cs.spot.x;
+        const targetZ = cs.spot.z;
+
+        // Smoothly steer from pump (z = -13.5) to parking stall (z = -9.6)
+        const curZ = cs.car.group.position.z;
+        const nextZ = curZ + (targetZ - curZ) * Math.min(1, dt * 3.0);
+        cs.car.group.position.z = nextZ;
+
+        // Look for any car ahead on the same trajectory
+        let carAheadX = 999;
+        for (let j = 0; j < carSlots.length; j++) {
+          if (i !== j && carSlots[j]!.car) {
+            const ox = carSlots[j]!.x;
+            if (ox > cs.x && ox < carAheadX) {
+              carAheadX = ox;
+            }
+          }
+        }
+
+        const safeDist = carAheadX - cs.x;
+        const canMove = safeDist > 5.8; // Maintain safe following distance!
+
+        if (canMove && cs.x < targetX) {
+          const dist = targetX - cs.x;
+          const speed = Math.max(2.2, Math.min(9.5, dist * 0.85));
+          cs.x += speed * dt;
+          cs.car.group.position.x = cs.x;
+        }
+
+        if (cs.x >= targetX - 0.08) {
+          cs.x = targetX;
+          cs.car.group.position.set(cs.x, 0, targetZ);
           cs.car.headlight.intensity = 0.4;
           cs.state = 'parked';
+          // Open door so customer can exit naturally
+          cs.car.targetDoorAngle = 0.95;
           const cb = cs.onParked;
           cs.onParked = undefined;
           cb?.();
         }
       } else if (cs.state === 'driving_out') {
-        cs.x += 11.5 * dt;
+        // Look for any car ahead exiting
+        let carAheadX = 999;
+        for (let j = 0; j < carSlots.length; j++) {
+          if (i !== j && carSlots[j]!.car && carSlots[j]!.state === 'driving_out') {
+            const ox = carSlots[j]!.x;
+            if (ox > cs.x && ox < carAheadX) carAheadX = ox;
+          }
+        }
+        const safeDist = carAheadX - cs.x;
+        const speed = safeDist < 5.8 ? 3.0 : 11.5;
+        cs.x += speed * dt;
         cs.car.group.position.x = cs.x;
-        if (cs.x >= 32) {
+        if (cs.x >= 34) {
           cs.state = 'none';
           scene.remove(cs.car.group);
           cs.car = null;
@@ -1075,6 +1293,8 @@ export function buildGasStationScene(
     carSpots,
     triggerDoorSwing,
     triggerBathroomDoorSwing,
+    setCarDriverVisible,
+    setCarDoorOpen,
     startCarDriveIn,
     startCarDriveOut,
     update,
