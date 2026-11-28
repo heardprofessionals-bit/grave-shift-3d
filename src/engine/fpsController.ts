@@ -23,6 +23,8 @@ export class FpsController {
   private readonly playerRadius = 0.35;
   private readonly roomBounds = { minX: -18.0, maxX: 18.0, minZ: -20.0, maxZ: 11.7 };
   private readonly obstacles: ObstacleBox[] = [];
+  private dynamicObstacles: ObstacleBox[] = [];
+  private readonly npcCounterBox: ObstacleBox = { minX: -2.95, maxX: 2.95, minZ: 1.8, maxZ: 6.7 };
 
   private readonly forward = new THREE.Vector3();
   private readonly right = new THREE.Vector3();
@@ -38,6 +40,42 @@ export class FpsController {
 
   addObstacle(minX: number, maxX: number, minZ: number, maxZ: number): void {
     this.obstacles.push({ minX, maxX, minZ, maxZ });
+  }
+
+  setDynamicObstacles(boxes: ObstacleBox[]): void {
+    this.dynamicObstacles = boxes;
+  }
+
+  private pushOutOfBox(
+    b: ObstacleBox,
+    nx: number,
+    nz: number,
+    radius: number,
+    out: { x: number; z: number },
+  ): void {
+    const cx = Math.max(b.minX, Math.min(b.maxX, nx));
+    const cz = Math.max(b.minZ, Math.min(b.maxZ, nz));
+    const dx = nx - cx;
+    const dz = nz - cz;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < radius * radius) {
+      if (dSq > 1e-6) {
+        const d = Math.sqrt(dSq);
+        const push = radius - d;
+        out.x = nx + (dx / d) * push;
+        out.z = nz + (dz / d) * push;
+      } else {
+        const penL = nx - b.minX + radius;
+        const penR = b.maxX - nx + radius;
+        const penB = nz - b.minZ + radius;
+        const penF = b.maxZ - nz + radius;
+        const minP = Math.min(penL, penR, penB, penF);
+        if (minP === penL) out.x = b.minX - radius;
+        else if (minP === penR) out.x = b.maxX + radius;
+        else if (minP === penB) out.z = b.minZ - radius;
+        else out.z = b.maxZ + radius;
+      }
+    }
   }
 
   /**
@@ -58,44 +96,21 @@ export class FpsController {
       nz = Math.max(this.roomBounds.minZ + radius, Math.min(this.roomBounds.maxZ - radius, nz));
     }
 
-    // Strict boundary for NPCs: Behind the counter (z > 2.2, -2.9 < x < 2.9) is exclusively for the player!
-    if (isNpc) {
-      if (nz > 2.0 && nx > -2.8 && nx < 2.8) {
-        nz = 1.95 - radius;
-      }
-    }
-
-    for (let pass = 0; pass < 2; pass++) {
-      for (let i = 0; i < this.obstacles.length; i++) {
-        const b = this.obstacles[i]!;
-        const cx = Math.max(b.minX, Math.min(b.maxX, nx));
-        const cz = Math.max(b.minZ, Math.min(b.maxZ, nz));
-        const dx = nx - cx;
-        const dz = nz - cz;
-        const dSq = dx * dx + dz * dz;
-        if (dSq < radius * radius) {
-          if (dSq > 1e-6) {
-            const d = Math.sqrt(dSq);
-            const push = radius - d;
-            nx += (dx / d) * push;
-            nz += (dz / d) * push;
-          } else {
-            const penL = nx - b.minX + radius;
-            const penR = b.maxX - nx + radius;
-            const penB = nz - b.minZ + radius;
-            const penF = b.maxZ - nz + radius;
-            const minP = Math.min(penL, penR, penB, penF);
-            if (minP === penL) nx = b.minX - radius;
-            else if (minP === penR) nx = b.maxX + radius;
-            else if (minP === penB) nz = b.minZ - radius;
-            else nz = b.maxZ + radius;
-          }
-        }
-      }
-    }
-
     out.x = nx;
     out.z = nz;
+
+    for (let pass = 0; pass < 2; pass++) {
+      // Strict boundary for NPCs: Behind the counter (1.80 < z < 6.70, -2.95 < x < 2.95) is employee-only.
+      if (isNpc) {
+        this.pushOutOfBox(this.npcCounterBox, out.x, out.z, radius, out);
+      }
+      for (let i = 0; i < this.obstacles.length; i++) {
+        this.pushOutOfBox(this.obstacles[i]!, out.x, out.z, radius, out);
+      }
+      for (let i = 0; i < this.dynamicObstacles.length; i++) {
+        this.pushOutOfBox(this.dynamicObstacles[i]!, out.x, out.z, radius, out);
+      }
+    }
   }
 
   resetPosition(): void {

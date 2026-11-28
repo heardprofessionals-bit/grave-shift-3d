@@ -75,6 +75,8 @@ export class CustomerRig {
   private headSnapTimer = 0;
   private counterX = 0;
   private readonly scratchCol = { x: 0, z: 0 };
+  private stuckTimer = 0;
+  private slideSign = 1;
 
   // Adaptive AI state machine variables
   private walkSpeed = 2.25;
@@ -408,6 +410,8 @@ export class CustomerRig {
     this.cashMesh.visible = false;
     this.headSnapTimer = 0;
     this.pauseTimer = 0;
+    this.stuckTimer = 0;
+    this.slideSign = 1;
     this.queueIndex = 0;
     this.queueOffsetZ = 0;
     this.queueTargetX = 0;
@@ -537,42 +541,58 @@ export class CustomerRig {
       wps.push({ x: -1.8, z: -7.5, pauseSec: 2.2, stareYaw: 0 });
     }
 
-    // Enter front door
+    // Enter front door via front interior hub
     wps.push({ x: 0, z: -6.8 });
-    wps.push({ x: 0, z: -4.2 });
+    wps.push({ x: 0, z: -4.0 });
 
-    // Optional bathroom visit
+    // Optional bathroom visit (routed through clear right-side corridor)
     if (slotIndex % 2 === 1 || Math.random() < 0.45) {
-      wps.push({ x: 3.4, z: -4.0 });
+      wps.push({ x: 5.6, z: -4.0 });
+      wps.push({ x: 5.6, z: 1.2 });
+      wps.push({ x: 3.4, z: 1.2 });
       wps.push({ x: 3.4, z: 5.2 });
       wps.push({ x: 3.4, z: 7.4 });
       wps.push({ x: 2.2, z: 9.2, pauseSec: 2.6 }); // Linger in bathroom
       wps.push({ x: 3.4, z: 7.4 });
-      wps.push({ x: 3.4, z: 4.8 });
+      wps.push({ x: 3.4, z: 5.2 });
+      wps.push({ x: 3.4, z: 1.2 });
+      wps.push({ x: 0, z: 1.2 });
+      wps.push({ x: 0, z: -4.0 });
     }
 
-    // Spooky wall/storage-door stare for monsters
+    // Spooky wall/storage-door stare for monsters (routed via right corridor)
     if (isMonster && Math.random() < 0.65) {
+      wps.push({ x: 5.6, z: -4.0 });
+      wps.push({ x: 5.6, z: 1.2 });
       wps.push({ x: 5.9, z: 5.4, pauseSec: 2.2, stareYaw: 0 });
+      wps.push({ x: 5.6, z: 1.2 });
+      wps.push({ x: 0, z: 1.2 });
+      wps.push({ x: 0, z: -4.0 });
     }
 
-    // Browse a shelf, cooler, or coffee station & grab item (strictly outside counter boundary)
+    // Browse a shelf, cooler, or coffee station & grab item via clear aisle hubs
     if (slotIndex % 3 === 0) {
-      wps.push({ x: -2.4, z: -3.8 });
+      wps.push({ x: -2.5, z: -4.0 });
       wps.push({ x: -2.8, z: -1.2, pauseSec: 1.4 });
       wps.push({ x: -3.2, z: -1.2, isGrab: true });
     } else if (slotIndex % 3 === 1) {
-      wps.push({ x: 5.6, z: -3.8 });
+      wps.push({ x: 5.6, z: -4.0 });
+      wps.push({ x: 5.6, z: -0.8 });
       wps.push({ x: 6.0, z: -0.8, pauseSec: 1.4 });
       wps.push({ x: 6.2, z: -0.8, isGrab: true });
     } else {
-      wps.push({ x: -4.8, z: 0.4, pauseSec: 1.2 });
+      wps.push({ x: -5.6, z: -4.0 });
+      wps.push({ x: -5.6, z: 0.4, pauseSec: 1.2 });
       wps.push({ x: -5.2, z: 4.4, pauseSec: 1.5 });
+      wps.push({ x: -5.6, z: 1.2 });
+      wps.push({ x: -2.5, z: 1.2 });
+      wps.push({ x: -2.8, z: -1.2 });
       wps.push({ x: -3.2, z: -1.2, isGrab: true });
     }
 
     this.waypoints = wps;
     this.wpIndex = 0;
+    this.stuckTimer = 0;
   }
 
   // Adaptive reaction when radio is playing or static sounds trigger
@@ -642,18 +662,57 @@ export class CustomerRig {
     this.counterItemMesh.visible = false;
     this.cashMesh.visible = false;
     this.carriedItemMesh.visible = true;
-    this.waypoints = [
+    const wps: { x: number; z: number }[] = [];
+    if (this.group.position.z > 6.7) {
+      wps.push({ x: 3.4, z: 7.4 }, { x: 3.4, z: 5.2 }, { x: 3.4, z: 1.2 });
+    } else if (this.group.position.x > 4.5) {
+      wps.push({ x: 5.6, z: 1.2 });
+    } else if (this.group.position.x < -4.5) {
+      wps.push({ x: -5.6, z: 1.2 });
+    }
+    if (this.group.position.z > -1.0) {
+      wps.push({ x: 0, z: 1.2 });
+    }
+    wps.push(
       { x: 0, z: -4.2 },
       { x: 0, z: -6.8 },
       { x: this.carSpot.x, z: this.carSpot.z + 1.3 },
-    ];
+    );
+    this.waypoints = wps;
     this.wpIndex = 0;
+    this.stuckTimer = 0;
+  }
+
+  private advanceWaypoint(): void {
+    this.wpIndex++;
+    if (this.wpIndex >= this.waypoints.length) {
+      if (this.phase === 'wandering') {
+        this.phase = 'grabbing_item';
+        this.grabTimer = 0;
+      } else if (this.phase === 'walking_to_counter') {
+        this.phase = 'at_counter';
+        this.reachT = 0;
+        this.onArrivedAtCounter?.(this);
+      } else if (this.phase === 'leaving_to_car') {
+        this.phase = 'driving_out';
+        this.group.visible = false;
+        this.onEnteredCarToLeave?.();
+      }
+    }
   }
 
   private enforceCounterBoundary(x: number, z: number): { x: number; z: number } {
-    // Employee-only area behind the counter: z > 1.80, -2.95 < x < 2.95
-    if (z > 1.8 && x > -2.95 && x < 2.95) {
-      return { x, z: 1.78 };
+    // Employee-only area behind the counter: 1.80 < z < 6.70, -2.95 < x < 2.95
+    if (z > 1.8 && z < 6.7 && x > -2.95 && x < 2.95) {
+      const penFront = z - 1.78;
+      const penBack = 6.72 - z;
+      const penLeft = x - -2.97;
+      const penRight = 2.97 - x;
+      const minPen = Math.min(penFront, penBack, penLeft, penRight);
+      if (minPen === penFront) return { x, z: 1.78 };
+      if (minPen === penBack) return { x, z: 6.72 };
+      if (minPen === penLeft) return { x: -2.97, z };
+      return { x: 2.97, z };
     }
     return { x, z };
   }
@@ -699,6 +758,7 @@ export class CustomerRig {
           const dist = Math.hypot(dx, dz);
 
           if (dist < 0.24) {
+            this.stuckTimer = 0;
             if (target.pauseSec && target.pauseSec > 0) {
               this.pauseTimer = target.pauseSec;
               if (target.stareYaw !== undefined) {
@@ -710,24 +770,26 @@ export class CustomerRig {
               this.phase = 'grabbing_item';
               this.grabTimer = 0;
             } else {
-              this.wpIndex++;
-              if (this.wpIndex >= this.waypoints.length) {
-                if (this.phase === 'walking_to_counter') {
-                  this.phase = 'at_counter';
-                  this.reachT = 0;
-                  this.onArrivedAtCounter?.(this);
-                } else if (this.phase === 'leaving_to_car') {
-                  this.phase = 'driving_out';
-                  this.group.visible = false;
-                  this.onEnteredCarToLeave?.();
-                }
-              }
+              this.advanceWaypoint();
             }
           } else {
             moving = true;
+            const prevX = this.group.position.x;
+            const prevZ = this.group.position.z;
             const step = Math.min(dist, this.walkSpeed * dt);
-            let nx = this.group.position.x + (dx / dist) * step;
-            let nz = this.group.position.z + (dz / dist) * step;
+            let dirX = dx / dist;
+            let dirZ = dz / dist;
+
+            // Stuck-recovery steering: slide tangentially around obstacles/siblings
+            if (this.stuckTimer > 0.15) {
+              const perpX = -dirZ * this.slideSign;
+              const perpZ = dirX * this.slideSign;
+              dirX = dirX * 0.45 + perpX * 0.89;
+              dirZ = dirZ * 0.45 + perpZ * 0.89;
+            }
+
+            let nx = prevX + dirX * step;
+            let nz = prevZ + dirZ * step;
 
             // Soft NPC-to-NPC separation so concurrent shoppers never clip
             if (siblingPositions) {
@@ -753,6 +815,23 @@ export class CustomerRig {
             } else {
               this.group.position.x = nx;
               this.group.position.z = nz;
+            }
+
+            const moved = Math.hypot(this.group.position.x - prevX, this.group.position.z - prevZ);
+            if (moved < step * 0.25) {
+              this.stuckTimer += dt;
+              if (this.stuckTimer > 0.65) {
+                this.stuckTimer = 0;
+                this.slideSign *= -1;
+                if (target.isGrab) {
+                  this.phase = 'grabbing_item';
+                  this.grabTimer = 0;
+                } else {
+                  this.advanceWaypoint();
+                }
+              }
+            } else {
+              this.stuckTimer = Math.max(0, this.stuckTimer - dt * 2);
             }
 
             const targetBodyYaw = Math.atan2(dx, dz);
@@ -801,11 +880,13 @@ export class CustomerRig {
       if (this.grabTimer >= 1.15) {
         this.phase = 'walking_to_counter';
         const lineZ = Math.min(1.65, 1.55 - this.queueOffsetZ);
+        const hubX = this.group.position.x > 4.5 ? 5.6 : this.group.position.x < -4.5 ? -5.6 : (this.group.position.x > 0 ? 2.2 : -2.2);
         this.waypoints = [
-          { x: this.group.position.x > 0 ? 2.2 : -2.2, z: 0.8 },
+          { x: hubX, z: 1.2 },
           { x: this.counterX, z: lineZ },
         ];
         this.wpIndex = 0;
+        this.stuckTimer = 0;
       }
     } else if (this.phase === 'at_counter') {
       let diff = 0 - this.bodyYaw;

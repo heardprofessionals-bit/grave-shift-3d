@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { CustomerRig } from './customerRig.js';
-import type { FpsController } from './fpsController.js';
+import type { FpsController, ObstacleBox } from './fpsController.js';
 import {
   createCarGlassMaterial,
   createCarInteriorDashMaterial,
@@ -23,6 +23,11 @@ export interface CctvCameraInfo {
 
 export type CarVariant = 'sedan' | 'suv' | 'pickup' | 'ev';
 
+export interface CarWaypoint {
+  x: number;
+  z: number;
+}
+
 export interface CarSlotState {
   spot: { x: number; z: number };
   car: {
@@ -36,6 +41,10 @@ export interface CarSlotState {
   } | null;
   state: 'none' | 'driving_in' | 'at_pump' | 'parked' | 'driving_out';
   x: number;
+  z: number;
+  yaw: number;
+  speed: number;
+  waypoints: CarWaypoint[];
   isPumping?: boolean;
   pumpTimer?: number;
   onParked?: () => void;
@@ -688,7 +697,7 @@ export function buildGasStationScene(
 
   const storageDoorPivot = new THREE.Group();
   storageDoorPivot.position.set(5.43, 0, 6.52);
-  storageDoorPivot.rotation.y = 0.65; // Slightly ajar into storage room so NPCs/player pass freely
+  storageDoorPivot.rotation.y = 0; // Closed by default; swings open when pushed
   const storageDoor = new THREE.Mesh(
     new THREE.BoxGeometry(1.32, 2.4, 0.055),
     new THREE.MeshStandardMaterial({ color: '#4c525e', metalness: 0.45, roughness: 0.5 }),
@@ -1221,18 +1230,51 @@ export function buildGasStationScene(
   scene.add(attendantCar.group);
   fps.addObstacle(9.7, 11.9, -6.5, -1.5);
 
-  // 8. 3 Concurrent Customer Car Slots + Gas Pump Queuing Simulation
-  const carSpots = [
+  // 8. 3 Concurrent Customer Car Slots + 2D Steering, Free Parking & Gas Pump AI
+  const parkingCandidates = [
     { x: -4.4, z: -9.6 },
     { x: 1.8, z: -9.6 },
     { x: -10.6, z: -9.6 },
   ];
+  const carSpots = parkingCandidates.map((p) => ({ x: p.x, z: p.z }));
   const carSlots: CarSlotState[] = carSpots.map((spot) => ({
     spot,
     car: null,
     state: 'none',
     x: -36,
+    z: -16.8,
+    yaw: 0,
+    speed: 0,
+    waypoints: [],
   }));
+
+  const findFreeParkingSpot = (slot: number): { x: number; z: number } => {
+    const preferred = parkingCandidates[slot] ?? parkingCandidates[0]!;
+    const isSpotTaken = (cand: { x: number; z: number }): boolean =>
+      carSlots.some(
+        (other, idx) =>
+          idx !== slot &&
+          other.car !== null &&
+          other.state !== 'driving_out' &&
+          Math.hypot(other.spot.x - cand.x, other.spot.z - cand.z) < 1.5,
+      );
+    if (!isSpotTaken(preferred)) return preferred;
+    return parkingCandidates.find((c) => !isSpotTaken(c)) ?? preferred;
+  };
+
+  const findOpenPumpX = (slot: number): number => {
+    const pumpXs = [-2.2, 2.2];
+    const taken = new Set<number>();
+    for (let j = 0; j < carSlots.length; j++) {
+      if (j === slot) continue;
+      const other = carSlots[j]!;
+      if (other.car && other.state === 'at_pump') {
+        const lastWp = other.waypoints[other.waypoints.length - 1];
+        if (lastWp) taken.add(lastWp.x);
+      }
+    }
+    return pumpXs.find((px) => !taken.has(px)) ?? -2.2;
+  };
 
   const setCarDriverVisible = (slot: number, visible: boolean): void => {
     const cs = carSlots[slot];
@@ -1262,14 +1304,42 @@ export function buildGasStationScene(
       scene.remove(cs.car.group);
       disposeCarGroup(cs.car.group, sharedCarMatSet);
     }
+    const chosenSpot = findFreeParkingSpot(slot);
+    cs.spot.x = chosenSpot.x;
+    cs.spot.z = chosenSpot.z;
+
     cs.car = createModernCar(variant, color, carSharedMats);
-    cs.x = -38 - slot * 9;
-    // Inner fueling lane is z = -11.55 (clear of the pump island at z = -13.5)
-    cs.car.group.position.set(cs.x, 0, takesGas ? -11.55 : cs.spot.z);
+    cs.car.targetDoorAngle = 0;
+    cs.car.doorOpenAngle = 0;
+    cs.car.doorPivot.rotation.y = 0;
+
+    cs.x = -34 - slot * 8;
+    cs.z = -16.8;
+    cs.yaw = 0;
+    cs.speed = 8.0;
+    cs.car.group.position.set(cs.x, 0, cs.z);
+    cs.car.group.rotation.y = cs.yaw;
     scene.add(cs.car.group);
+
     cs.isPumping = takesGas;
     cs.pumpTimer = takesGas ? 3.5 : 0;
-    cs.state = takesGas ? 'at_pump' : 'driving_in';
+    if (takesGas) {
+      const pumpX = findOpenPumpX(slot);
+      cs.waypoints = [
+        { x: -9.5, z: -16.8 },
+        { x: -6.5, z: -11.4 },
+        { x: pumpX, z: -11.4 },
+      ];
+      cs.state = 'at_pump';
+    } else {
+      cs.waypoints = [
+        { x: -13.5, z: -16.8 },
+        { x: -12.5, z: -11.0 },
+        { x: cs.spot.x - 1.8, z: -9.6 },
+        { x: cs.spot.x, z: -9.6 },
+      ];
+      cs.state = 'driving_in';
+    }
     cs.onParked = onParked;
   };
 
@@ -1281,6 +1351,12 @@ export function buildGasStationScene(
     }
     cs.car.headlight.intensity = 4.5;
     cs.car.targetDoorAngle = 0;
+    cs.speed = 3.5;
+    cs.waypoints = [
+      { x: Math.max(cs.x + 2.8, 6.4), z: -11.4 },
+      { x: 12.2, z: -16.8 },
+      { x: 36.0, z: -16.8 },
+    ];
     cs.state = 'driving_out';
     cs.onLeft = onLeft;
   };
@@ -1353,19 +1429,29 @@ export function buildGasStationScene(
 
   let doorSwingTimer = 0;
   let bathDoorTimer = 0;
+  let storeDoorAngle = 0;
+  let bathDoorAngle = 0;
+  let storageDoorAngle = 0;
   let cctvThrottle = 0;
 
   const triggerDoorSwing = (): void => {
-    doorSwingTimer = 2.4;
+    doorSwingTimer = 2.0;
   };
   const triggerBathroomDoorSwing = (): void => {
-    bathDoorTimer = 2.4;
+    bathDoorTimer = 2.0;
   };
 
   const setRenderTargetDisplaysVisible = (visible: boolean): void => {
     for (let i = 0; i < renderTargetDisplayMeshes.length; i++) {
       renderTargetDisplayMeshes[i]!.visible = visible;
     }
+  };
+
+  const wrapAngle = (a: number): number => {
+    let r = a;
+    while (r > Math.PI) r -= Math.PI * 2;
+    while (r < -Math.PI) r += Math.PI * 2;
+    return r;
   };
 
   const update = (
@@ -1394,124 +1480,206 @@ export function buildGasStationScene(
     // Subtle bathroom light flicker
     bathLight.intensity = Math.sin(elapsed * 29) > 0.94 ? 0.55 : 1.6;
 
-    if (doorSwingTimer > 0) {
+    // Push-through Door Mechanics (Storefront Double Doors, Bathroom Door, Storage Door)
+    const px = fps.position.x;
+    const pz = fps.position.z;
+
+    let storeDoorTarget = 0;
+    if (Math.abs(px) < 1.15 && Math.abs(pz - (-6.0)) < 1.05) {
+      storeDoorTarget = pz < -6.0 ? 1.35 : -1.35;
+    } else if (doorSwingTimer > 0) {
       doorSwingTimer = Math.max(0, doorSwingTimer - dt);
-      const swing = Math.sin((doorSwingTimer / 2.4) * Math.PI) * 1.1;
-      doorPivot.rotation.y = -swing;
-      doorPivotRight.rotation.y = swing;
-    } else {
-      doorPivot.rotation.y = 0;
-      doorPivotRight.rotation.y = 0;
+      storeDoorTarget = 1.15;
     }
+    storeDoorAngle += (storeDoorTarget - storeDoorAngle) * Math.min(1, dt * 8.5);
+    doorPivot.rotation.y = -storeDoorAngle;
+    doorPivotRight.rotation.y = storeDoorAngle;
 
-    if (bathDoorTimer > 0) {
+    let bathDoorTarget = 0;
+    if (px >= 2.6 && px <= 4.4 && Math.abs(pz - 6.52) < 1.05) {
+      bathDoorTarget = pz < 6.52 ? -1.35 : 1.35;
+    } else if (bathDoorTimer > 0) {
       bathDoorTimer = Math.max(0, bathDoorTimer - dt);
-      bathDoorPivot.rotation.y = Math.sin((bathDoorTimer / 2.4) * Math.PI) * 1.1;
-    } else {
-      bathDoorPivot.rotation.y = 0;
+      bathDoorTarget = -1.15;
     }
+    bathDoorAngle += (bathDoorTarget - bathDoorAngle) * Math.min(1, dt * 8.5);
+    bathDoorPivot.rotation.y = bathDoorAngle;
 
-    // Animate Cars with Z-Lane-Filtered Collision Avoidance & Pump Fueling
+    let storageDoorTarget = 0;
+    if (px >= 5.2 && px <= 7.0 && Math.abs(pz - 6.52) < 1.05) {
+      storageDoorTarget = pz < 6.52 ? -1.35 : 1.35;
+    }
+    storageDoorAngle += (storageDoorTarget - storageDoorAngle) * Math.min(1, dt * 8.5);
+    storageDoorPivot.rotation.y = storageDoorAngle;
+
+    // Animate Cars with 2D (x, z, yaw) Steering, Spatial Yield Checks & Closed-Door Enforcement
     for (let i = 0; i < carSlots.length; i++) {
       const cs = carSlots[i]!;
       if (!cs.car) continue;
 
-      // Smooth Car Door Rotation
+      // Keep car doors closed whenever driving or spawning
+      if (cs.state !== 'parked') {
+        cs.car.targetDoorAngle = 0;
+      }
       cs.car.doorOpenAngle += (cs.car.targetDoorAngle - cs.car.doorOpenAngle) * Math.min(1, dt * 6.0);
       cs.car.doorPivot.rotation.y = cs.car.doorOpenAngle;
 
-      const myZ = cs.car.group.position.z;
+      if (cs.state === 'parked') {
+        continue;
+      }
 
-      if (cs.state === 'at_pump') {
-        // Vehicle pulling into inner fueling lane (z = -11.55) beside pump 1 (x = -2.2)
-        const pumpTargetX = -2.2;
-        let carAheadX = 999;
-        for (let j = 0; j < carSlots.length; j++) {
-          if (i !== j && carSlots[j]!.car && Math.abs(carSlots[j]!.car!.group.position.z - myZ) < 1.6) {
-            const ox = carSlots[j]!.x;
-            if (ox > cs.x && ox < carAheadX) carAheadX = ox;
-          }
-        }
-
-        const safeDist = carAheadX - cs.x;
-        if (safeDist > 6.2 && cs.x < pumpTargetX - 0.1) {
-          const speed = Math.max(2.0, Math.min(8.0, (pumpTargetX - cs.x) * 0.8));
-          cs.x += speed * dt;
-          cs.car.group.position.x = cs.x;
-        } else if (cs.x >= pumpTargetX - 0.1) {
-          cs.x = pumpTargetX;
-          cs.car.group.position.x = cs.x;
+      const wp = cs.waypoints[0];
+      if (!wp) {
+        if (cs.state === 'at_pump') {
           if (cs.pumpTimer && cs.pumpTimer > 0) {
             cs.pumpTimer -= dt;
           } else {
+            // Route from pump bay to chosen free parking spot
+            if (cs.spot.x < cs.x - 0.5) {
+              cs.waypoints = [
+                { x: 6.2, z: -9.6 },
+                { x: 6.2, z: -7.6 },
+                { x: cs.spot.x - 2.2, z: -7.6 },
+                { x: cs.spot.x, z: -9.6 },
+              ];
+            } else {
+              cs.waypoints = [
+                { x: cs.spot.x - 2.0, z: -9.6 },
+                { x: cs.spot.x, z: -9.6 },
+              ];
+            }
             cs.state = 'driving_in';
           }
         }
-      } else if (cs.state === 'driving_in') {
-        const targetX = cs.spot.x;
-        const targetZ = cs.spot.z;
-        const dx = targetX - cs.x;
+        continue;
+      }
 
-        // Smoothly steer from fueling lane (z = -11.55) to parking stall (z = -9.6)
-        const nextZ = myZ + (targetZ - myZ) * Math.min(1, dt * 3.0);
-        cs.car.group.position.z = nextZ;
+      const dx = wp.x - cs.x;
+      const dz = wp.z - cs.z;
+      const distToWp = Math.hypot(dx, dz);
 
-        // Filter cars ahead by Z-lane proximity & travel direction
-        const dir = dx >= 0 ? 1 : -1;
-        let minAheadDist = 999;
-        for (let j = 0; j < carSlots.length; j++) {
-          if (i !== j && carSlots[j]!.car && Math.abs(carSlots[j]!.car!.group.position.z - nextZ) < 1.6) {
-            const distAlong = (carSlots[j]!.x - cs.x) * dir;
-            if (distAlong > 0 && distAlong < minAheadDist) {
-              minAheadDist = distAlong;
-            }
+      const isFinalWp = cs.waypoints.length === 1;
+      if (distToWp < (isFinalWp ? 0.25 : 0.65)) {
+        cs.waypoints.shift();
+        if (cs.waypoints.length === 0) {
+          if (cs.state === 'at_pump') {
+            cs.x = wp.x;
+            cs.z = wp.z;
+            cs.yaw = 0;
+            cs.speed = 0;
+            cs.car.group.position.set(cs.x, 0, cs.z);
+            cs.car.group.rotation.y = cs.yaw;
+          } else if (cs.state === 'driving_in') {
+            cs.x = cs.spot.x;
+            cs.z = cs.spot.z;
+            cs.yaw = 0;
+            cs.speed = 0;
+            cs.car.group.position.set(cs.x, 0, cs.z);
+            cs.car.group.rotation.y = cs.yaw;
+            cs.car.headlight.intensity = 0.4;
+            cs.car.targetDoorAngle = 0;
+            cs.state = 'parked';
+            const cb = cs.onParked;
+            cs.onParked = undefined;
+            cb?.();
+          } else if (cs.state === 'driving_out') {
+            cs.state = 'none';
+            scene.remove(cs.car.group);
+            disposeCarGroup(cs.car.group, sharedCarMatSet);
+            cs.car = null;
+            const cb = cs.onLeft;
+            cs.onLeft = undefined;
+            cb?.();
           }
-        }
-
-        if (minAheadDist > 5.8 && Math.abs(dx) > 0.08) {
-          const speed = Math.max(2.2, Math.min(9.5, Math.abs(dx) * 0.85));
-          cs.x += dir * Math.min(Math.abs(dx), speed * dt);
-          cs.car.group.position.x = cs.x;
-        }
-
-        if (Math.abs(targetX - cs.x) <= 0.08 && Math.abs(targetZ - nextZ) <= 0.12) {
-          cs.x = targetX;
-          cs.car.group.position.set(cs.x, 0, targetZ);
-          cs.car.headlight.intensity = 0.4;
-          cs.state = 'parked';
-          cs.car.targetDoorAngle = 0.95;
-          const cb = cs.onParked;
-          cs.onParked = undefined;
-          cb?.();
-        }
-      } else if (cs.state === 'driving_out') {
-        let carAheadX = 999;
-        for (let j = 0; j < carSlots.length; j++) {
-          if (
-            i !== j &&
-            carSlots[j]!.car &&
-            carSlots[j]!.state === 'driving_out' &&
-            Math.abs(carSlots[j]!.car!.group.position.z - myZ) < 1.6
-          ) {
-            const ox = carSlots[j]!.x;
-            if (ox > cs.x && ox < carAheadX) carAheadX = ox;
-          }
-        }
-        const safeDist = carAheadX - cs.x;
-        const speed = safeDist < 5.8 ? 3.0 : 11.5;
-        cs.x += speed * dt;
-        cs.car.group.position.x = cs.x;
-        if (cs.x >= 34) {
-          cs.state = 'none';
-          scene.remove(cs.car.group);
-          disposeCarGroup(cs.car.group, sharedCarMatSet);
-          cs.car = null;
-          const cb = cs.onLeft;
-          cs.onLeft = undefined;
-          cb?.();
+          continue;
         }
       }
+
+      const activeWp = cs.waypoints[0]!;
+      const wdx = activeWp.x - cs.x;
+      const wdz = activeWp.z - cs.z;
+      const desiredYaw = Math.atan2(-wdz, wdx);
+      const yawDiff = wrapAngle(desiredYaw - cs.yaw);
+      const maxTurn = 3.2 * dt;
+      cs.yaw = wrapAngle(cs.yaw + Math.max(-maxTurn, Math.min(maxTurn, yawDiff)));
+
+      // 2D spatial spacing/yield check against all other active cars & attendantCar
+      const fx = Math.cos(cs.yaw);
+      const fz = -Math.sin(cs.yaw);
+      let maxSafeSpeed = cs.state === 'driving_out' ? 11.0 : 8.2;
+      if (cs.waypoints.length === 1 && Math.hypot(wdx, wdz) < 3.5) {
+        maxSafeSpeed = Math.min(maxSafeSpeed, Math.max(1.8, Math.hypot(wdx, wdz) * 1.4));
+      }
+
+      const checkObstacleCar = (ox: number, oz: number): void => {
+        const odx = ox - cs.x;
+        const odz = oz - cs.z;
+        const d = Math.hypot(odx, odz);
+        const proj = odx * fx + odz * fz;
+        const lat = Math.abs(-odx * fz + odz * fx);
+        if ((proj > 0 && proj < 7.2 && lat < 2.6) || (d < 4.4 && proj > -0.4)) {
+          if (proj < 4.8 || d < 3.9) {
+            maxSafeSpeed = 0;
+          } else {
+            maxSafeSpeed = Math.min(maxSafeSpeed, 2.2);
+          }
+        }
+      };
+
+      for (let j = 0; j < carSlots.length; j++) {
+        if (i !== j && carSlots[j]!.car) {
+          checkObstacleCar(carSlots[j]!.x, carSlots[j]!.z);
+        }
+      }
+      checkObstacleCar(attendantCar.group.position.x, attendantCar.group.position.z);
+
+      const accel = maxSafeSpeed < cs.speed ? 12.0 : 6.0;
+      cs.speed += (maxSafeSpeed - cs.speed) * Math.min(1, dt * accel);
+
+      cs.x += fx * cs.speed * dt;
+      cs.z += fz * cs.speed * dt;
+      cs.car.group.position.set(cs.x, 0, cs.z);
+      cs.car.group.rotation.y = cs.yaw;
+
+      if (cs.state === 'driving_out' && cs.x >= 34) {
+        cs.state = 'none';
+        scene.remove(cs.car.group);
+        disposeCarGroup(cs.car.group, sharedCarMatSet);
+        cs.car = null;
+        const cb = cs.onLeft;
+        cs.onLeft = undefined;
+        cb?.();
+      }
     }
+
+    // Sync dynamic AABB obstacles for closed doors & all active customer cars
+    const dynamicObstacles: ObstacleBox[] = [];
+    if (Math.abs(storeDoorAngle) < 0.45) {
+      dynamicObstacles.push({ minX: -0.85, maxX: 0.85, minZ: -6.12, maxZ: -5.88 });
+    }
+    if (Math.abs(bathDoorAngle) < 0.45) {
+      dynamicObstacles.push({ minX: 2.8, maxX: 4.2, minZ: 6.4, maxZ: 6.64 });
+    }
+    if (Math.abs(storageDoorAngle) < 0.45) {
+      dynamicObstacles.push({ minX: 5.4, maxX: 6.8, minZ: 6.4, maxZ: 6.64 });
+    }
+    for (let i = 0; i < carSlots.length; i++) {
+      const cs = carSlots[i]!;
+      if (!cs.car) continue;
+      const c = Math.abs(Math.cos(cs.yaw));
+      const s = Math.abs(Math.sin(cs.yaw));
+      const hx = 2.25 * c + 1.02 * s;
+      const hz = 2.25 * s + 1.02 * c;
+      dynamicObstacles.push({
+        minX: cs.x - hx,
+        maxX: cs.x + hx,
+        minZ: cs.z - hz,
+        maxZ: cs.z + hz,
+      });
+    }
+    (
+      fps as FpsController & { setDynamicObstacles?: (boxes: ObstacleBox[]) => void }
+    ).setDynamicObstacles?.(dynamicObstacles);
 
     rainLines.visible = weather === 'rain';
     splashInst.visible = weather === 'rain';
