@@ -401,6 +401,8 @@ function bootstrap(): void {
     }
     if (id === 'radio') {
       showRadioBanner(session.config.radioBroadcast, 7.5);
+      // Trigger adaptive customer reactions to the broadcast
+      for (const r of rigs) r.triggerRadioReaction();
       return;
     }
     if (id === 'phone') {
