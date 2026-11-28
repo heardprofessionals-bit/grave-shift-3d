@@ -163,15 +163,24 @@ function bootstrap(): void {
       const custIdx = nextSpawnCursor++;
       const profile = session.customers[custIdx]!;
       const spot = gasStation.carSpots[slot]!;
-      const offsetX = custIdx === session.customerIndex ? 0 : slot === 1 ? -1.1 : 1.1;
+      const queuePosition = Math.max(0, custIdx - session.customerIndex);
+      const takesGas = custIdx % 2 === 0; // Alternate pulling up to pump to get gas
 
       rig.setCustomer(profile, spot);
+      gasStation.setCarDriverVisible(slot, true);
       gasStation.startCarDriveIn(
         slot,
         carVariants[custIdx % carVariants.length]!,
         carColors[custIdx % carColors.length]!,
+        takesGas,
         () => {
-          rig.beginStoreEntry(custIdx, offsetX);
+          // Driver exits vehicle: hide seated driver in car, open door, begin store walk
+          gasStation.setCarDriverVisible(slot, false);
+          rig.beginStoreEntry(slot, queuePosition);
+          // Close car door smoothly after customer departs
+          setTimeout(() => {
+            gasStation.setCarDoorOpen(slot, false);
+          }, 1800);
         },
       );
     }
@@ -189,10 +198,15 @@ function bootstrap(): void {
       syncHud();
     };
     rig.onEnteredCarToLeave = () => {
-      gasStation.startCarDriveOut(slot, () => {
-        rig.setCustomer(null);
-        fillShopperSlots();
-      });
+      // Re-entering vehicle: open door, seat driver, close door, drive off
+      gasStation.setCarDoorOpen(slot, true);
+      setTimeout(() => {
+        gasStation.setCarDriverVisible(slot, true);
+        gasStation.startCarDriveOut(slot, () => {
+          rig.setCustomer(null);
+          fillShopperSlots();
+        });
+      }, 900);
     };
   });
 
@@ -434,9 +448,13 @@ function bootstrap(): void {
       return;
     }
 
-    // Promote next waiting shopper to counter center
-    const nextRig = getCounterRig();
-    nextRig?.promoteToCounterCenter();
+    // Promote next waiting shoppers forward in queue line
+    rigs.forEach((r) => {
+      if (r.activeProfile && r.phase === 'at_counter') {
+        const qPos = Math.max(0, session.customers.indexOf(r.activeProfile) - session.customerIndex);
+        r.promoteToCounterCenter(qPos);
+      }
+    });
     syncHud();
   };
 
