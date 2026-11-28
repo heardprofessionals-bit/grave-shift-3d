@@ -449,12 +449,18 @@ function bootstrap(): void {
     }
 
     // Promote next waiting shoppers forward in queue line
-    rigs.forEach((r) => {
-      if (r.activeProfile && r.phase === 'at_counter') {
-        const qPos = Math.max(0, session.customers.indexOf(r.activeProfile) - session.customerIndex);
-        r.promoteToCounterCenter(qPos);
-      }
-    });
+    const activeSession = session;
+    if (activeSession) {
+      rigs.forEach((r) => {
+        if (r.activeProfile && r.phase === 'at_counter') {
+          const qPos = Math.max(
+            0,
+            activeSession.customers.indexOf(r.activeProfile) - activeSession.customerIndex,
+          );
+          r.promoteToCounterCenter(qPos);
+        }
+      });
+    }
     syncHud();
   };
 
