@@ -45,6 +45,18 @@ function bootstrap(): void {
   const btnSettingsQuit = document.getElementById('btn-settings-quit')!;
   const optCrt = document.getElementById('opt-crt') as HTMLInputElement;
   const optSens = document.getElementById('opt-sens') as HTMLInputElement;
+  const optTouch = document.getElementById('opt-touch') as HTMLInputElement;
+
+  const mobileControls = document.getElementById('mobile-controls')!;
+  const joyZone = document.getElementById('joy-zone')!;
+  const joyKnob = document.getElementById('joy-knob')!;
+  const lookZone = document.getElementById('look-zone')!;
+  const btnMobileUse = document.getElementById('btn-mobile-use')!;
+  const btnMobileLog = document.getElementById('btn-mobile-log')!;
+  const btnMobilePause = document.getElementById('btn-mobile-pause')!;
+  const btnHoldServe = document.getElementById('btn-hold-serve')!;
+  const btnHoldRefuse = document.getElementById('btn-hold-refuse')!;
+  const btnHoldSheriff = document.getElementById('btn-hold-sheriff')!;
 
   const hudNight = document.getElementById('hud-night')!;
   const hudClock = document.getElementById('hud-clock')!;
@@ -84,11 +96,36 @@ function bootstrap(): void {
   let saveState = loadSave();
 
   const keys = new Set<string>();
+  let touchEnabled =
+    window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+  optTouch.checked = touchEnabled;
+
+  let joyX = 0;
+  let joyY = 0;
+  let joyPointerId: number | null = null;
+  let lookPointerId: number | null = null;
+  let lookLastX = 0;
+  let lookLastY = 0;
+
+  let pointerServeHeld = false;
+  let pointerRefuseHeld = false;
+  let pointerSheriffHeld = false;
+
   let holdServe = 0;
   let holdRefuse = 0;
   let holdSheriff = 0;
   let radioTimer = 0;
   let currentTargetId: string | null = null;
+
+  const syncTouchVisibility = (): void => {
+    mobileControls.classList.toggle('hidden', !touchEnabled || screen !== 'playing');
+  };
+
+  const tryLockPointer = (): void => {
+    if (!touchEnabled && document.pointerLockElement !== renderer.domElement) {
+      renderer.domElement.requestPointerLock?.();
+    }
+  };
 
   const refreshTitleButtons = (): void => {
     saveState = loadSave();
@@ -114,6 +151,7 @@ function bootstrap(): void {
       }
     }
     if (next === 'title') refreshTitleButtons();
+    syncTouchVisibility();
   };
 
   const showRadioBanner = (text: string, duration = 7.5): void => {
@@ -146,7 +184,7 @@ function bootstrap(): void {
     syncHud();
     showRadioBanner(session.config.radioBroadcast, 8.5);
     setScreen('playing');
-    renderer.domElement.requestPointerLock();
+    tryLockPointer();
   };
 
   const openModal = (which: 'dialogue' | 'logbook'): void => {
@@ -167,7 +205,7 @@ function bootstrap(): void {
     dialogueModal.classList.add('hidden');
     logbookModal.classList.add('hidden');
     if (screen === 'playing') {
-      renderer.domElement.requestPointerLock();
+      tryLockPointer();
     }
   };
 
@@ -314,7 +352,7 @@ function bootstrap(): void {
   });
   btnSettingsResume.addEventListener('click', () => {
     setScreen(settingsReturnScreen);
-    if (settingsReturnScreen === 'playing') renderer.domElement.requestPointerLock();
+    if (settingsReturnScreen === 'playing') tryLockPointer();
   });
   btnSettingsQuit.addEventListener('click', () => setScreen('title'));
   resSecondary.addEventListener('click', () => setScreen('title'));
@@ -325,6 +363,97 @@ function bootstrap(): void {
   optSens.addEventListener('input', () => {
     fps.sensitivity = Number(optSens.value);
   });
+  optTouch.addEventListener('change', () => {
+    touchEnabled = optTouch.checked;
+    syncTouchVisibility();
+  });
+
+  // Mobile / Touch Controls
+  const updateJoystick = (clientX: number, clientY: number): void => {
+    const rect = joyZone.getBoundingClientRect();
+    const cx = rect.left + rect.width * 0.5;
+    const cy = rect.top + rect.height * 0.5;
+    const maxR = 42;
+    let dx = clientX - cx;
+    let dy = clientY - cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxR) {
+      dx = (dx / dist) * maxR;
+      dy = (dy / dist) * maxR;
+    }
+    joyX = dx / maxR;
+    joyY = -dy / maxR;
+    joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+  };
+
+  joyZone.addEventListener('pointerdown', (e) => {
+    if (joyPointerId !== null) return;
+    joyPointerId = e.pointerId;
+    joyZone.setPointerCapture(e.pointerId);
+    updateJoystick(e.clientX, e.clientY);
+  });
+  joyZone.addEventListener('pointermove', (e) => {
+    if (e.pointerId === joyPointerId) updateJoystick(e.clientX, e.clientY);
+  });
+  const resetJoystick = (e: PointerEvent): void => {
+    if (e.pointerId !== joyPointerId) return;
+    joyPointerId = null;
+    joyX = 0;
+    joyY = 0;
+    joyKnob.style.transform = 'translate(0px, 0px)';
+  };
+  joyZone.addEventListener('pointerup', resetJoystick);
+  joyZone.addEventListener('pointercancel', resetJoystick);
+
+  lookZone.addEventListener('pointerdown', (e) => {
+    if (lookPointerId !== null) return;
+    lookPointerId = e.pointerId;
+    lookLastX = e.clientX;
+    lookLastY = e.clientY;
+    lookZone.setPointerCapture(e.pointerId);
+  });
+  lookZone.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== lookPointerId || screen !== 'playing') return;
+    const dx = e.clientX - lookLastX;
+    const dy = e.clientY - lookLastY;
+    lookLastX = e.clientX;
+    lookLastY = e.clientY;
+    fps.addLookDelta(dx, dy, 0.0055);
+  });
+  const resetLook = (e: PointerEvent): void => {
+    if (e.pointerId === lookPointerId) lookPointerId = null;
+  };
+  lookZone.addEventListener('pointerup', resetLook);
+  lookZone.addEventListener('pointercancel', resetLook);
+
+  btnMobileUse.addEventListener('click', () => {
+    if (screen === 'playing' && currentTargetId) inspectObject(currentTargetId);
+  });
+  btnMobileLog.addEventListener('click', () => {
+    if (screen !== 'playing') return;
+    if (logbookModal.classList.contains('hidden')) openModal('logbook');
+    else closeModals();
+  });
+  btnMobilePause.addEventListener('click', () => {
+    if (screen !== 'playing') return;
+    settingsReturnScreen = 'playing';
+    btnSettingsQuit.classList.remove('hidden');
+    setScreen('settings');
+  });
+
+  const bindHoldButton = (el: HTMLElement, setHeld: (v: boolean) => void): void => {
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      setHeld(true);
+    });
+    const release = (): void => setHeld(false);
+    el.addEventListener('pointerup', release);
+    el.addEventListener('pointercancel', release);
+    el.addEventListener('pointerleave', release);
+  };
+  bindHoldButton(btnHoldServe, (v) => { pointerServeHeld = v; });
+  bindHoldButton(btnHoldRefuse, (v) => { pointerRefuseHeld = v; });
+  bindHoldButton(btnHoldSheriff, (v) => { pointerSheriffHeld = v; });
 
   dlgClose.addEventListener('click', closeModals);
   logClose.addEventListener('click', closeModals);
@@ -360,10 +489,10 @@ function bootstrap(): void {
   });
 
   renderer.domElement.addEventListener('mousedown', (e) => {
-    if (e.button !== 0 || screen !== 'playing') return;
+    if (e.button !== 0 || screen !== 'playing' || touchEnabled) return;
     if (document.pointerLockElement !== renderer.domElement) {
       if (dialogueModal.classList.contains('hidden') && logbookModal.classList.contains('hidden')) {
-        renderer.domElement.requestPointerLock();
+        tryLockPointer();
       }
       return;
     }
@@ -398,8 +527,8 @@ function bootstrap(): void {
       const modalOpen =
         !dialogueModal.classList.contains('hidden') || !logbookModal.classList.contains('hidden');
 
-      if (!modalOpen && document.pointerLockElement === renderer.domElement) {
-        fps.update(dt, keys);
+      if (!modalOpen && (touchEnabled || document.pointerLockElement === renderer.domElement)) {
+        fps.update(dt, keys, joyX, joyY);
       }
 
       if (radioTimer > 0) {
@@ -420,16 +549,27 @@ function bootstrap(): void {
       if (currentTargetId && labelMap[currentTargetId]) {
         hudPrompt.textContent = labelMap[currentTargetId]!;
         hudPrompt.classList.remove('hidden');
+        btnMobileUse.classList.remove('hidden');
       } else {
         hudPrompt.classList.add('hidden');
+        btnMobileUse.classList.add('hidden');
       }
 
-      // Hold-to-decide actions (0.65 s hold)
+      // Hold-to-decide actions (0.65 s hold, keyboard or touch/pointer)
       if (!modalOpen && session.currentCustomer) {
         const holdRate = dt / 0.65;
-        holdServe = keys.has('KeyF') ? Math.min(1, holdServe + holdRate) : Math.max(0, holdServe - dt * 3);
-        holdRefuse = keys.has('KeyX') ? Math.min(1, holdRefuse + holdRate) : Math.max(0, holdRefuse - dt * 3);
-        holdSheriff = keys.has('KeyC') ? Math.min(1, holdSheriff + holdRate) : Math.max(0, holdSheriff - dt * 3);
+        holdServe =
+          keys.has('KeyF') || pointerServeHeld
+            ? Math.min(1, holdServe + holdRate)
+            : Math.max(0, holdServe - dt * 3);
+        holdRefuse =
+          keys.has('KeyX') || pointerRefuseHeld
+            ? Math.min(1, holdRefuse + holdRate)
+            : Math.max(0, holdRefuse - dt * 3);
+        holdSheriff =
+          keys.has('KeyC') || pointerSheriffHeld
+            ? Math.min(1, holdSheriff + holdRate)
+            : Math.max(0, holdSheriff - dt * 3);
 
         holdServeFill.style.width = `${Math.round(holdServe * 100)}%`;
         holdRefuseFill.style.width = `${Math.round(holdRefuse * 100)}%`;
@@ -437,12 +577,15 @@ function bootstrap(): void {
 
         if (holdServe >= 1) {
           holdServe = 0;
+          pointerServeHeld = false;
           handleDecision('serve');
         } else if (holdRefuse >= 1) {
           holdRefuse = 0;
+          pointerRefuseHeld = false;
           handleDecision('refuse');
         } else if (holdSheriff >= 1) {
           holdSheriff = 0;
+          pointerSheriffHeld = false;
           handleDecision('sheriff');
         }
       }

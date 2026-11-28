@@ -8,12 +8,14 @@ html,
 body,
 #app {
   width: 100%;
-  height: 100%;
+  height: 100dvh;
   overflow: hidden;
   background: #080a0f;
   color: #e6e1d5;
   font-family: 'Courier New', Courier, monospace;
   user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
 }
 
 canvas {
@@ -360,19 +362,26 @@ canvas {
 
 .hold-actions {
   position: fixed;
-  bottom: 52px;
+  bottom: calc(52px + env(safe-area-inset-bottom, 0px));
   left: 50%;
   transform: translateX(-50%);
   display: flex;
-  gap: 12px;
+  gap: 10px;
+  pointer-events: auto;
+  z-index: 20;
 }
 
 .hold-chip {
-  background: rgba(10, 14, 20, 0.85);
+  background: rgba(10, 14, 20, 0.88);
   border: 1px solid #485468;
-  padding: 6px 10px;
+  color: #e6e1d5;
+  font-family: inherit;
+  text-align: left;
+  padding: 8px 10px;
   font-size: 12px;
-  min-width: 145px;
+  min-width: 132px;
+  cursor: pointer;
+  touch-action: none;
 }
 
 .hold-chip .key {
@@ -390,6 +399,131 @@ canvas {
   height: 100%;
   width: 0%;
   background: #d8a648;
+}
+
+/* Mobile / Touch Controls */
+#mobile-controls {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 16;
+}
+
+.joy-zone {
+  position: fixed;
+  left: calc(16px + env(safe-area-inset-left, 0px));
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  width: 136px;
+  height: 136px;
+  pointer-events: auto;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.joy-base {
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  border: 2px solid rgba(216, 166, 72, 0.55);
+  background: rgba(10, 14, 20, 0.45);
+  position: relative;
+}
+
+.joy-knob {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
+  border-radius: 50%;
+  background: rgba(216, 166, 72, 0.85);
+  border: 2px solid #f4efe6;
+}
+
+.look-zone {
+  position: fixed;
+  top: 90px;
+  right: 0;
+  bottom: 110px;
+  left: 42%;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.mobile-use-btn {
+  position: fixed;
+  right: calc(22px + env(safe-area-inset-right, 0px));
+  bottom: calc(130px + env(safe-area-inset-bottom, 0px));
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  background: rgba(216, 166, 72, 0.92);
+  color: #10141d;
+  border: 2px solid #f4efe6;
+  font-family: inherit;
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: 1px;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.mobile-top-btns {
+  position: fixed;
+  top: calc(108px + env(safe-area-inset-top, 0px));
+  right: calc(16px + env(safe-area-inset-right, 0px));
+  display: flex;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.mobile-mini-btn {
+  background: rgba(10, 14, 20, 0.85);
+  color: #e6e1d5;
+  border: 1px solid #d8a648;
+  padding: 6px 10px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+@media (max-width: 768px) {
+  .hud-top-left {
+    top: calc(8px + env(safe-area-inset-top, 0px));
+    left: calc(8px + env(safe-area-inset-left, 0px));
+    padding: 7px 10px;
+  }
+  .hud-clock {
+    font-size: 20px;
+  }
+  .hud-top-right {
+    top: calc(8px + env(safe-area-inset-top, 0px));
+    right: calc(8px + env(safe-area-inset-right, 0px));
+    width: 170px;
+    padding: 7px 10px;
+  }
+  .hud-bottom-hint {
+    display: none;
+  }
+  .hold-actions {
+    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+    left: auto;
+    right: calc(12px + env(safe-area-inset-right, 0px));
+    transform: none;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .hold-chip {
+    min-width: 118px;
+    padding: 6px 8px;
+    font-size: 11px;
+  }
+  .dlg-options {
+    grid-template-columns: 1fr;
+  }
 }
 
 .hud-bottom-hint {
