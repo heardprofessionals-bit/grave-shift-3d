@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 
 export interface GraveShiftPerf {
   drawCalls: number;
@@ -12,8 +16,69 @@ export interface GraveShiftPerf {
 export interface EngineRenderer {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
+  setBloomEnabled: (enabled: boolean) => void;
+  renderMain: () => void;
   updatePerf: (frameDt: number, cpuMs: number) => void;
   dispose: () => void;
+}
+
+function createNightStationEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+
+  const dome = new THREE.Mesh(
+    new THREE.SphereGeometry(40, 24, 16),
+    new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        skyTop: { value: new THREE.Color('#0c1528') },
+        horizon: { value: new THREE.Color('#273248') },
+        ground: { value: new THREE.Color('#13161d') },
+      },
+      vertexShader: `
+        varying vec3 vPos;
+        void main() {
+          vPos = (modelMatrix * vec4(position, 1.0)).xyz;
+          gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 skyTop;
+        uniform vec3 horizon;
+        uniform vec3 ground;
+        varying vec3 vPos;
+        void main() {
+          float h = normalize(vPos).y;
+          vec3 col = h >= 0.0
+            ? mix(horizon, skyTop, pow(h, 0.55))
+            : mix(horizon, ground, pow(-h, 0.7));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    }),
+  );
+  envScene.add(dome);
+
+  // Emissive light cards for crisp specular highlights on car paint & wet asphalt
+  const canopyCard = new THREE.Mesh(
+    new THREE.PlaneGeometry(14, 6),
+    new THREE.MeshBasicMaterial({ color: '#ffd394', side: THREE.DoubleSide }),
+  );
+  canopyCard.position.set(0, 8, -14);
+  canopyCard.rotation.x = Math.PI / 2;
+
+  const storeCard = new THREE.Mesh(
+    new THREE.PlaneGeometry(16, 12),
+    new THREE.MeshBasicMaterial({ color: '#dcecff', side: THREE.DoubleSide }),
+  );
+  storeCard.position.set(0, 6, 2);
+  storeCard.rotation.x = Math.PI / 2;
+  envScene.add(canopyCard, storeCard);
+
+  const rt = pmrem.fromScene(envScene, 0.04);
+  pmrem.dispose();
+  return rt.texture;
 }
 
 export function createEngineRenderer(
@@ -25,12 +90,11 @@ export function createEngineRenderer(
     powerPreference: 'high-performance',
   });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  renderer.setSize(
-    container.clientWidth || window.innerWidth,
-    container.clientHeight || window.innerHeight,
-  );
+  const initW = container.clientWidth || window.innerWidth;
+  const initH = container.clientHeight || window.innerHeight;
+  renderer.setSize(initW, initH);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.34;
+  renderer.toneMappingExposure = 1.28;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -38,8 +102,24 @@ export function createEngineRenderer(
   container.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color('#070b14');
-  scene.fog = new THREE.FogExp2('#070b14', 0.028);
+  scene.background = new THREE.Color('#0c121e');
+  scene.fog = new THREE.FogExp2('#0c121e', 0.017);
+
+  const envTex = createNightStationEnvironment(renderer);
+  scene.environment = envTex;
+  scene.environmentIntensity = 0.9;
+
+  // Post-processing pipeline (RenderPass -> subtle UnrealBloomPass -> OutputPass)
+  const composer = new EffectComposer(renderer);
+  const renderPass = new RenderPass(scene, camera);
+  const bloomPass = new UnrealBloomPass(new THREE.Vector2(initW, initH), 0.32, 0.42, 0.88);
+  const outputPass = new OutputPass();
+
+  composer.addPass(renderPass);
+  composer.addPass(bloomPass);
+  composer.addPass(outputPass);
+
+  let bloomEnabled = true;
 
   const handleResize = (): void => {
     const w = container.clientWidth || window.innerWidth;
@@ -47,11 +127,11 @@ export function createEngineRenderer(
     camera.aspect = w / Math.max(1, h);
     camera.updateProjectionMatrix();
     renderer.setSize(w, h);
+    composer.setSize(w, h);
   };
   window.addEventListener('resize', handleResize);
   handleResize();
 
-  // Pre-allocated QA perf metrics (zero per-frame allocations)
   const perf: GraveShiftPerf = {
     drawCalls: 0,
     triangles: 0,
@@ -78,6 +158,14 @@ export function createEngineRenderer(
       return perf;
     };
 
+  const renderMain = (): void => {
+    if (bloomEnabled) {
+      composer.render();
+    } else {
+      renderer.render(scene, camera);
+    }
+  };
+
   const updatePerf = (frameDt: number, cpuMs: number): void => {
     fpsAccum += frameDt;
     fpsFrames++;
@@ -98,9 +186,16 @@ export function createEngineRenderer(
   return {
     renderer,
     scene,
+    setBloomEnabled: (enabled: boolean) => {
+      bloomEnabled = enabled;
+      bloomPass.enabled = enabled;
+    },
+    renderMain,
     updatePerf,
     dispose: () => {
       window.removeEventListener('resize', handleResize);
+      envTex.dispose();
+      composer.dispose();
       renderer.dispose();
       renderer.domElement.remove();
     },

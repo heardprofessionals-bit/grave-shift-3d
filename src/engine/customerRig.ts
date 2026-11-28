@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { CustomerProfile } from '../game/types.js';
 import type { FpsController } from './fpsController.js';
+import { createFabricMicroBump } from './proceduralMaterials.js';
 
 export type CustomerPhase =
   | 'idle_none'
@@ -73,8 +74,19 @@ export class CustomerRig {
   constructor(scene: THREE.Scene) {
     this.group.userData.interactId = 'customer';
 
-    this.bodyMat = new THREE.MeshStandardMaterial({ color: '#445566', roughness: 0.72 });
-    this.trouserMat = new THREE.MeshStandardMaterial({ color: '#1b2028', roughness: 0.85 });
+    const fabricBump = createFabricMicroBump();
+    this.bodyMat = new THREE.MeshStandardMaterial({
+      color: '#445566',
+      roughness: 0.78,
+      bumpMap: fabricBump,
+      bumpScale: 0.012,
+    });
+    this.trouserMat = new THREE.MeshStandardMaterial({
+      color: '#1b2028',
+      roughness: 0.86,
+      bumpMap: fabricBump,
+      bumpScale: 0.015,
+    });
     this.headMat = new THREE.MeshStandardMaterial({ color: '#d8b498', roughness: 0.6 });
     const bootMat = new THREE.MeshStandardMaterial({ color: '#141210', roughness: 0.5 });
     const beltMat = new THREE.MeshStandardMaterial({ color: '#221b15', roughness: 0.45 });
