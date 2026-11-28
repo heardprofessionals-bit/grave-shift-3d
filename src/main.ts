@@ -26,9 +26,15 @@ function bootstrap(): void {
     fps.camera,
   );
   const gasStation = buildGasStationScene(scene, fps);
-  const customerRig = new CustomerRig(scene);
-  gasStation.interactables.push(customerRig.group);
   const soundscape = new Soundscape();
+
+  // 3 Concurrent Shopper Rigs
+  const rigs: CustomerRig[] = [
+    new CustomerRig(scene),
+    new CustomerRig(scene),
+    new CustomerRig(scene),
+  ];
+  for (const r of rigs) gasStation.interactables.push(r.group);
 
   // UI elements
   const crtOverlay = document.getElementById('crt-overlay')!;
@@ -54,11 +60,6 @@ function bootstrap(): void {
   const optTouch = document.getElementById('opt-touch') as HTMLInputElement;
   const optMute = document.getElementById('opt-mute') as HTMLInputElement;
   const optVol = document.getElementById('opt-vol') as HTMLInputElement;
-
-  const cctvModal = document.getElementById('cctv-modal')!;
-  const cctvCanvas = document.getElementById('cctv-canvas') as HTMLCanvasElement;
-  const cctvClose = document.getElementById('cctv-close')!;
-  const cctvCamBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.cctv-cam-btn'));
 
   const mobileControls = document.getElementById('mobile-controls')!;
   const joyZone = document.getElementById('joy-zone')!;
@@ -97,6 +98,11 @@ function bootstrap(): void {
   const logContent = document.getElementById('log-content')!;
   const logClose = document.getElementById('log-close')!;
 
+  const cctvModal = document.getElementById('cctv-modal')!;
+  const cctvCanvas = document.getElementById('cctv-canvas') as HTMLCanvasElement;
+  const cctvClose = document.getElementById('cctv-close')!;
+  const cctvCamBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.cctv-cam-btn'));
+
   const resTitle = document.getElementById('res-title')!;
   const resBody = document.getElementById('res-body')!;
   const resStats = document.getElementById('res-stats')!;
@@ -131,40 +137,64 @@ function bootstrap(): void {
   let currentTargetId: string | null = null;
   let activeCctvCam = 0;
   let cctvModalThrottle = 0;
-  let customerReadyAtCounter = false;
-  let pendingOutcome: {
-    shiftFailed: boolean;
-    failReason?: string;
-    shiftWon: boolean;
-  } | null = null;
+  let nextSpawnCursor = 0;
+  let staticSpikeCooldown = 0;
 
   const carVariants: CarVariant[] = ['sedan', 'suv', 'pickup', 'ev'];
   const carColors = ['#3b495e', '#61342c', '#2d4739', '#4c4f57', '#6b5b3e'];
 
-  const spawnCurrentCustomerCar = (index: number): void => {
-    if (!session) return;
-    customerReadyAtCounter = false;
-    customerRig.setCustomer(session.currentCustomer);
-    if (session.currentCustomer) {
-      gasStation.startCarDriveIn(
-        carVariants[index % carVariants.length]!,
-        carColors[index % carColors.length]!,
-      );
-    }
-    syncHud();
+  const getCounterRig = (): CustomerRig | null => {
+    if (!session || !session.currentCustomer) return null;
+    return rigs.find((r) => r.activeProfile === session!.currentCustomer) ?? null;
   };
 
-  customerRig.onDoorCross = () => {
-    gasStation.triggerDoorSwing();
-    soundscape.playDoorChime();
+  const isCounterRigReady = (): boolean => {
+    const r = getCounterRig();
+    return r !== null && r.phase === 'at_counter';
   };
-  customerRig.onArrivedAtCounter = () => {
-    customerReadyAtCounter = true;
-    syncHud();
+
+  const fillShopperSlots = (): void => {
+    if (!session) return;
+    for (let slot = 0; slot < rigs.length; slot++) {
+      const rig = rigs[slot]!;
+      if (rig.phase !== 'idle_none') continue;
+      if (nextSpawnCursor >= session.customers.length) break;
+
+      const custIdx = nextSpawnCursor++;
+      const profile = session.customers[custIdx]!;
+      const spot = gasStation.carSpots[slot]!;
+      const offsetX = custIdx === session.customerIndex ? 0 : slot === 1 ? -1.1 : 1.1;
+
+      rig.setCustomer(profile, spot);
+      gasStation.startCarDriveIn(
+        slot,
+        carVariants[custIdx % carVariants.length]!,
+        carColors[custIdx % carColors.length]!,
+        () => {
+          rig.beginStoreEntry(custIdx, offsetX);
+        },
+      );
+    }
   };
-  customerRig.onEnteredCarToLeave = () => {
-    gasStation.startCarDriveOut();
-  };
+
+  rigs.forEach((rig, slot) => {
+    rig.onDoorCross = () => {
+      gasStation.triggerDoorSwing();
+      soundscape.playDoorChime();
+    };
+    rig.onBathroomDoorCross = () => {
+      gasStation.triggerBathroomDoorSwing();
+    };
+    rig.onArrivedAtCounter = () => {
+      syncHud();
+    };
+    rig.onEnteredCarToLeave = () => {
+      gasStation.startCarDriveOut(slot, () => {
+        rig.setCustomer(null);
+        fillShopperSlots();
+      });
+    };
+  });
 
   const syncTouchVisibility = (): void => {
     mobileControls.classList.toggle('hidden', !touchEnabled || screen !== 'playing');
@@ -221,15 +251,16 @@ function bootstrap(): void {
     valSan.textContent = String(session.san);
     valRep.textContent = String(session.rep);
     valLaw.textContent = String(session.law);
-    holdActions.classList.toggle('hidden', !session.currentCustomer || !customerReadyAtCounter);
+    holdActions.classList.toggle('hidden', !isCounterRigReady());
   };
 
   const startNight = (night: NightNumber): void => {
     soundscape.unlock();
     session = new GraveShiftSession(night);
-    pendingOutcome = null;
+    nextSpawnCursor = 0;
+    for (const r of rigs) r.setCustomer(null);
     fps.resetPosition();
-    spawnCurrentCustomerCar(session.customerIndex);
+    fillShopperSlots();
     holdServe = 0;
     holdRefuse = 0;
     holdSheriff = 0;
@@ -259,9 +290,7 @@ function bootstrap(): void {
     dialogueModal.classList.add('hidden');
     logbookModal.classList.add('hidden');
     cctvModal.classList.add('hidden');
-    if (screen === 'playing') {
-      tryLockPointer();
-    }
+    if (screen === 'playing') tryLockPointer();
   };
 
   const openCustomerDialogue = (): void => {
@@ -287,7 +316,7 @@ function bootstrap(): void {
 
     addOption('Ask: How is the night going?', c.dialogue.smallTalk, `Asked ${c.name} small talk.`);
     addOption('Ask: Where are you headed?', c.dialogue.destination, `Asked ${c.name} destination: "${c.dialogue.destination}"`);
-    addOption('Ask: What year / who is President?', c.dialogue.currentYear, `Asked ${c.name} year/president: "${c.dialogue.currentYear}"`);
+    addOption('Ask: What year is it?', c.dialogue.currentYear, `Asked ${c.name} year: "${c.dialogue.currentYear}"`);
     addOption(
       'Inspect item & cash on counter',
       `Item: ${c.itemName} ($${c.itemPrice.toFixed(2)}). Cash: ${c.cashNote}`,
@@ -309,12 +338,27 @@ function bootstrap(): void {
     if (!session) return;
     const c = session.currentCustomer;
     if (id === 'customer') {
-      openCustomerDialogue();
+      if (!isCounterRigReady()) {
+        showRadioBanner('Wait for the visitor to bring their items to the counter.', 3);
+      } else {
+        openCustomerDialogue();
+      }
+      return;
+    }
+    if (id === 'breaker') {
+      soundscape.playClickCue();
+      if (session.powerOutage) {
+        session.powerOutage = false;
+        session.addLog('Reset breaker panel in Storage Room — power restored.');
+        showRadioBanner('Breaker reset! Store LEDs restored.', 4);
+      } else {
+        showRadioBanner('Breaker panel: All circuits nominal.', 3);
+      }
       return;
     }
     if (id === 'register') {
-      if (!c) {
-        showRadioBanner('Register drawer is closed. Waiting for the next visitor.', 3);
+      if (!c || !isCounterRigReady()) {
+        showRadioBanner('Register drawer is closed. Waiting for visitor at counter.', 3);
       } else {
         session.applyActionCost();
         const note = `Register check — ${c.itemName} ($${c.itemPrice.toFixed(2)}). ${c.cashNote}`;
@@ -327,12 +371,7 @@ function bootstrap(): void {
     if (id === 'monitors') {
       soundscape.playClickCue();
       session.applyActionCost();
-      const camTell = c?.tells.find((t) => t.category === 'cam');
-      if (camTell) {
-        session.addLog(`CCTV check: ${camTell.description}`);
-      } else {
-        session.addLog('Checked live CCTV feeds.');
-      }
+      session.addLog('Checked live CCTV feeds.');
       syncHud();
       openModal('cctv');
       return;
@@ -340,8 +379,8 @@ function bootstrap(): void {
     if (id === 'mirror') {
       const mTell = c?.tells.find((t) => t.id === 'mirror_anomaly');
       const msg = mTell
-        ? 'SHOPTIFT MIRROR: Reflection is missing or distorted!'
-        : 'Shoplift Mirror: Reflection matches the visitor.';
+        ? 'SHOPLIFT MIRROR: A visitor is missing from the reflection!'
+        : 'Shoplift Mirror: All visitors reflect normally.';
       session.addLog(msg);
       showRadioBanner(msg, 4.5);
       return;
@@ -351,8 +390,8 @@ function bootstrap(): void {
       return;
     }
     if (id === 'phone') {
-      if (!c) {
-        showRadioBanner('Dial tone… only call Deputy Vance if a visitor is at the counter.', 3.5);
+      if (!c || !isCounterRigReady()) {
+        showRadioBanner('Dial tone… only call Deputy Vance when a visitor is at the counter.', 3.5);
       } else {
         handleDecision('sheriff');
       }
@@ -361,55 +400,44 @@ function bootstrap(): void {
 
   const handleDecision = (action: 'serve' | 'refuse' | 'sheriff'): void => {
     if (!session || session.ended) return;
+    const leavingRig = getCounterRig();
     const res = session.resolveCustomer(action);
     showRadioBanner(res.outcomeText, 5.5);
 
-    if (res.shiftFailed || res.shiftWon) {
-      pendingOutcome = {
-        shiftFailed: res.shiftFailed,
-        failReason: res.failReason,
-        shiftWon: res.shiftWon,
-      };
+    leavingRig?.startLeaving();
+
+    if (res.shiftFailed) {
+      resTitle.textContent = 'SHIFT TERMINATED';
+      resBody.textContent = res.failReason ?? 'You did not survive the shift.';
+      resStats.innerHTML = `Night ${session.night} · Clock: ${formatClock(session.clockMin)}<br>SAN ${session.san} · REP ${session.rep} · LAW ${session.law}`;
+      resPrimary.textContent = `RETRY NIGHT ${session.night}`;
+      resPrimary.onclick = () => startNight(session!.night);
+      setScreen('result');
+      return;
     }
 
-    customerReadyAtCounter = false;
-    customerRig.startLeaving(gasStation.carParkingSpot.x, gasStation.carParkingSpot.z);
+    if (res.shiftWon) {
+      const nextNight = Math.min(5, session.night + 1) as NightNumber;
+      writeSave({
+        unlockedNight: Math.max(saveState.unlockedNight, nextNight) as NightNumber,
+        totalPay: Math.round((saveState.totalPay + session.pay) * 100) / 100,
+      });
+      const isFinal = session.night === 5;
+      resTitle.textContent = isFinal ? 'ALL 5 NIGHTS SURVIVED' : `NIGHT ${session.night} COMPLETE`;
+      resBody.textContent = isFinal
+        ? '6:00 AM. Sunlight breaks over Route 9. You survived Halloween at the Gas-N-Go.'
+        : `6:00 AM. You survived until dawn and earned $${session.pay.toFixed(2)}.`;
+      resStats.innerHTML = `Shift Pay: $${session.pay.toFixed(2)}<br>SAN ${session.san} · REP ${session.rep} · LAW ${session.law}`;
+      resPrimary.textContent = isFinal ? 'PLAY AGAIN (NIGHT 1)' : `CLOCK IN: NIGHT ${nextNight}`;
+      resPrimary.onclick = () => startNight(isFinal ? 1 : nextNight);
+      setScreen('result');
+      return;
+    }
+
+    // Promote next waiting shopper to counter center
+    const nextRig = getCounterRig();
+    nextRig?.promoteToCounterCenter();
     syncHud();
-  };
-
-  const finishPendingOrNextCustomer = (): void => {
-    if (!session) return;
-    if (pendingOutcome) {
-      const out = pendingOutcome;
-      pendingOutcome = null;
-      if (out.shiftFailed) {
-        resTitle.textContent = 'SHIFT TERMINATED';
-        resBody.textContent = out.failReason ?? 'You did not survive the shift.';
-        resStats.innerHTML = `Night ${session.night} · Clock: ${formatClock(session.clockMin)}<br>SAN ${session.san} · REP ${session.rep} · LAW ${session.law}`;
-        resPrimary.textContent = `RETRY NIGHT ${session.night}`;
-        resPrimary.onclick = () => startNight(session!.night);
-        setScreen('result');
-        return;
-      }
-      if (out.shiftWon) {
-        const nextNight = Math.min(5, session.night + 1) as NightNumber;
-        writeSave({
-          unlockedNight: Math.max(saveState.unlockedNight, nextNight) as NightNumber,
-          totalPay: Math.round((saveState.totalPay + session.pay) * 100) / 100,
-        });
-        const isFinal = session.night === 5;
-        resTitle.textContent = isFinal ? 'ALL 5 NIGHTS SURVIVED' : `NIGHT ${session.night} COMPLETE`;
-        resBody.textContent = isFinal
-          ? '6:00 AM. Sunlight breaks over Route 9. You survived Halloween at the Gas-N-Go.'
-          : `6:00 AM. You survived until dawn and earned $${session.pay.toFixed(2)}.`;
-        resStats.innerHTML = `Shift Pay: $${session.pay.toFixed(2)}<br>SAN ${session.san} · REP ${session.rep} · LAW ${session.law}`;
-        resPrimary.textContent = isFinal ? 'PLAY AGAIN (NIGHT 1)' : `CLOCK IN: NIGHT ${nextNight}`;
-        resPrimary.onclick = () => startNight(isFinal ? 1 : nextNight);
-        setScreen('result');
-        return;
-      }
-    }
-    spawnCurrentCustomerCar(session.customerIndex);
   };
 
   // Button bindings
@@ -429,12 +457,8 @@ function bootstrap(): void {
   btnSettingsQuit.addEventListener('click', () => setScreen('title'));
   resSecondary.addEventListener('click', () => setScreen('title'));
 
-  optCrt.addEventListener('change', () => {
-    crtOverlay.classList.toggle('crt-active', optCrt.checked);
-  });
-  optBloom.addEventListener('change', () => {
-    setBloomEnabled(optBloom.checked);
-  });
+  optCrt.addEventListener('change', () => crtOverlay.classList.toggle('crt-active', optCrt.checked));
+  optBloom.addEventListener('change', () => setBloomEnabled(optBloom.checked));
   optSens.addEventListener('input', () => {
     fps.sensitivity = Number(optSens.value);
   });
@@ -442,12 +466,8 @@ function bootstrap(): void {
     touchEnabled = optTouch.checked;
     syncTouchVisibility();
   });
-  optMute.addEventListener('change', () => {
-    soundscape.setMuted(optMute.checked);
-  });
-  optVol.addEventListener('input', () => {
-    soundscape.setVolume(Number(optVol.value));
-  });
+  optMute.addEventListener('change', () => soundscape.setMuted(optMute.checked));
+  optVol.addEventListener('input', () => soundscape.setVolume(Number(optVol.value)));
 
   cctvClose.addEventListener('click', closeModals);
   for (const btn of cctvCamBtns) {
@@ -548,7 +568,6 @@ function bootstrap(): void {
   dlgClose.addEventListener('click', closeModals);
   logClose.addEventListener('click', closeModals);
 
-  // Input listeners
   window.addEventListener('keydown', (e) => {
     keys.add(e.code);
     if (screen !== 'playing') return;
@@ -585,7 +604,11 @@ function bootstrap(): void {
   renderer.domElement.addEventListener('mousedown', (e) => {
     if (e.button !== 0 || screen !== 'playing' || touchEnabled) return;
     if (document.pointerLockElement !== renderer.domElement) {
-      if (dialogueModal.classList.contains('hidden') && logbookModal.classList.contains('hidden')) {
+      if (
+        dialogueModal.classList.contains('hidden') &&
+        logbookModal.classList.contains('hidden') &&
+        cctvModal.classList.contains('hidden')
+      ) {
         tryLockPointer();
       }
       return;
@@ -593,7 +616,6 @@ function bootstrap(): void {
     if (currentTargetId) inspectObject(currentTargetId);
   });
 
-  // Fast non-blocking VHS loading card (no main-thread freeze)
   const loadStart = performance.now();
   const loadDurationMs = 950;
   let prevTime = performance.now() * 0.001;
@@ -612,10 +634,12 @@ function bootstrap(): void {
       const p = Math.min(1, (frameStart - loadStart) / loadDurationMs);
       vhsBarFill.style.width = `${Math.round(p * 100)}%`;
       vhsStatus.textContent = p < 0.45 ? 'THREADING TAPE…' : 'CALIBRATING HEADS…';
-      if (p >= 1) {
-        setScreen('title');
-      }
+      if (p >= 1) setScreen('title');
     }
+
+    let monsterProximity = false;
+    let anyCamShift = false;
+    let anyCamStatic = false;
 
     if (screen === 'playing' && session) {
       const modalOpen =
@@ -632,6 +656,27 @@ function bootstrap(): void {
 
       soundscape.updateEnvironment(session.config.weather, session.powerOutage);
 
+      // Check monster proximity for light flicker + static spike
+      staticSpikeCooldown = Math.max(0, staticSpikeCooldown - dt);
+      for (const r of rigs) {
+        if (!r.activeProfile || !r.group.visible) continue;
+        if (r.activeProfile.isMonster) {
+          if (r.activeProfile.tells.some((t) => t.id === 'cam_silhouette_shift')) anyCamShift = true;
+          if (r.activeProfile.tells.some((t) => t.id === 'cam_static_distortion')) anyCamStatic = true;
+          const d = Math.hypot(
+            r.group.position.x - fps.position.x,
+            r.group.position.z - fps.position.z,
+          );
+          if (d < 4.5) {
+            monsterProximity = true;
+            if (staticSpikeCooldown <= 0) {
+              soundscape.playStaticSpike();
+              staticSpikeCooldown = 3.2;
+            }
+          }
+        }
+      }
+
       if (!cctvModal.classList.contains('hidden')) {
         cctvModalThrottle += dt;
         if (cctvModalThrottle >= 0.05) {
@@ -642,7 +687,7 @@ function bootstrap(): void {
             cctvCanvas,
             session.config.dateLabel,
             formatClock(session.clockMin),
-            session.currentCustomer,
+            anyCamStatic,
             elapsed,
           );
         }
@@ -653,7 +698,6 @@ function bootstrap(): void {
         if (radioTimer <= 0) radioBanner.classList.add('hidden');
       }
 
-      // Raycast interactable
       currentTargetId = fps.raycastTarget(gasStation.interactables);
       const labelMap: Record<string, string> = {
         customer: '[E / Click] Talk to Visitor',
@@ -661,7 +705,8 @@ function bootstrap(): void {
         monitors: '[E / Click] Check CCTV Monitors',
         mirror: '[E / Click] Check Shoplift Mirror',
         phone: '[E / Click] Call Sheriff (Wall Phone)',
-        radio: '[E / Click] Replay KXRN 1170 Radio',
+        radio: '[E / Click] Replay KXRN 104.3 Radio',
+        breaker: '[E / Click] Inspect Breaker Panel',
       };
       if (currentTargetId && labelMap[currentTargetId]) {
         hudPrompt.textContent = labelMap[currentTargetId]!;
@@ -672,8 +717,7 @@ function bootstrap(): void {
         btnMobileUse.classList.add('hidden');
       }
 
-      // Hold-to-decide actions (0.65 s hold, keyboard or touch/pointer)
-      if (!modalOpen && session.currentCustomer && customerReadyAtCounter) {
+      if (!modalOpen && isCounterRigReady()) {
         const holdRate = dt / 0.65;
         holdServe =
           keys.has('KeyF') || pointerServeHeld
@@ -708,35 +752,22 @@ function bootstrap(): void {
       }
     }
 
-    customerRig.update(dt, elapsed, fps.position, fps);
+    for (const r of rigs) r.update(dt, elapsed, fps.position, fps);
+
     gasStation.update(
       dt,
       elapsed,
       session?.config.weather ?? 'rain',
       session?.powerOutage ?? false,
-      session?.currentCustomer ?? null,
-      () => {
-        customerRig.beginStoreEntry(
-          gasStation.carParkingSpot.x,
-          gasStation.carParkingSpot.z,
-          session?.customerIndex ?? 0,
-        );
-      },
-      () => {
-        finishPendingOrNextCustomer();
-      },
+      monsterProximity,
+      anyCamShift,
     );
-    gasStation.renderPhysicalMonitorsAndMirror(
-      renderer,
-      customerRig.group,
-      session?.currentCustomer ?? null,
-    );
+    gasStation.renderPhysicalMonitorsAndMirrors(renderer, rigs);
 
     renderMain();
     updatePerf(dt, performance.now() - frameStart);
   };
 
-  // Start on VHS loader
   void THREE;
   setScreen('loading');
   requestAnimationFrame(loop);
