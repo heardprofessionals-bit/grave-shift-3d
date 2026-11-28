@@ -347,6 +347,12 @@ export class GraveShiftSession {
   logbook: LogEntry[] = [];
   ended = false;
 
+  // Adaptive AI telemetry for the active customer
+  observationCount = 0;
+  interrogationCount = 0;
+  radioPlayCount = 0;
+  private escalatedCurrentCustomer = false;
+
   constructor(night: NightNumber) {
     this.night = night;
     this.config = NIGHT_CONFIGS[night];
@@ -376,6 +382,40 @@ export class GraveShiftSession {
     if (this.config.actionTimeCostMin > 0) {
       this.advanceClock(this.config.actionTimeCostMin);
     }
+  }
+
+  /**
+   * Records player scrutiny (CCTV, mirror, register, dialogue) and allows
+   * mimics to adapt by manifesting an extra tell under sustained observation.
+   */
+  recordObservation(source: 'cctv' | 'mirror' | 'register' | 'dialogue'): TellId | null {
+    if (source === 'dialogue') {
+      this.interrogationCount++;
+    } else {
+      this.observationCount++;
+    }
+    return this.tryAdaptCurrentMimic();
+  }
+
+  recordRadioPlay(): TellId | null {
+    this.radioPlayCount++;
+    return this.tryAdaptCurrentMimic();
+  }
+
+  private tryAdaptCurrentMimic(): TellId | null {
+    const c = this.currentCustomer;
+    if (!c || !c.isMonster || this.escalatedCurrentCustomer) return null;
+
+    const scrutinyScore = this.observationCount + this.interrogationCount + (this.radioPlayCount > 1 ? 1 : 0);
+    if (scrutinyScore < 2) return null;
+
+    const escalationPool: TellId[] = ['cold_breath', 'no_blink', 'cam_silhouette_shift'];
+    const missing = escalationPool.find((id) => !c.tells.some((t) => t.id === id));
+    if (!missing) return null;
+
+    this.escalatedCurrentCustomer = true;
+    c.tells.push(TELL_CATALOG[missing]);
+    return missing;
   }
 
   resolveCustomer(action: 'serve' | 'refuse' | 'sheriff'): {
@@ -488,6 +528,10 @@ export class GraveShiftSession {
     shiftWon: boolean;
   } {
     this.customerIndex++;
+    this.observationCount = 0;
+    this.interrogationCount = 0;
+    this.radioPlayCount = 0;
+    this.escalatedCurrentCustomer = false;
     // Advance clock toward 6:00 AM proportionally across customers
     const targetMin = Math.round((this.customerIndex / this.customers.length) * 480);
     if (targetMin > this.clockMin) {
