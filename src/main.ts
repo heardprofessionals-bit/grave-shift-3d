@@ -29,12 +29,8 @@ function bootstrap(): void {
   const soundscape = new Soundscape();
   const traffic = new TrafficManager(gasStation);
 
-  // 3 Concurrent Shopper Rigs
-  const rigs: CustomerRig[] = [
-    new CustomerRig(scene),
-    new CustomerRig(scene),
-    new CustomerRig(scene),
-  ];
+  // Concurrent Shopper Rigs matching gasStation.carSpots
+  const rigs: CustomerRig[] = gasStation.carSpots.map(() => new CustomerRig(scene));
   const rigPositions = rigs.map((r) => r.group.position);
   for (const r of rigs) gasStation.interactables.push(r.group);
 
@@ -162,8 +158,8 @@ function bootstrap(): void {
       const slot = traffic.acquireNextEntrySlot();
       if (slot === null) break;
 
-      const rig = rigs[slot]!;
-      if (rig.phase !== 'idle_none') break;
+      const rig = rigs[slot];
+      if (!rig || rig.phase !== 'idle_none') break;
 
       const custIdx = nextSpawnCursor++;
       const profile = session.customers[custIdx]!;
@@ -217,8 +213,7 @@ function bootstrap(): void {
   const refreshTitleButtons = (): void => {
     saveState = loadSave();
     btnContinue.disabled = saveState.unlockedNight <= 1;
-    btnContinue.textContent =
-      saveState.unlockedNight > 1 ? `CONTINUE (NIGHT ${saveState.unlockedNight})` : 'CONTINUE';
+    btnContinue.textContent = saveState.unlockedNight > 1 ? `CONTINUE (NIGHT ${saveState.unlockedNight})` : 'CONTINUE';
   };
 
   const setScreen = (next: AppScreen): void => {
@@ -247,7 +242,6 @@ function bootstrap(): void {
     radioBanner.classList.remove('hidden');
     radioTimer = duration;
   };
-
   const syncHud = (): void => {
     if (!session) return;
     hudNight.textContent = `NIGHT ${session.night} · ${session.config.dateLabel}`;
@@ -353,7 +347,6 @@ function bootstrap(): void {
       if (escalated) activeRig.escalateTell(escalated);
     }
   };
-
   const inspectObject = (id: string): void => {
     if (!session) return;
     const c = session.currentCustomer;
@@ -424,6 +417,7 @@ function bootstrap(): void {
       } else {
         handleDecision('sheriff');
       }
+      return;
     }
   };
 
@@ -700,7 +694,6 @@ function bootstrap(): void {
 
       soundscape.updateEnvironment(session.config.weather, session.powerOutage);
 
-      // Check monster proximity for light flicker + static spike
       staticSpikeCooldown = Math.max(0, staticSpikeCooldown - dt);
       for (const r of rigs) {
         if (!r.activeProfile || !r.group.visible) continue;
